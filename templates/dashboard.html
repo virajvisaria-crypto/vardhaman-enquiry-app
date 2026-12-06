@@ -1,122 +1,118 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="page-header">
-  <div>
-    <h1>Dashboard</h1>
-    <div class="page-sub">{{ active_count }} active order{{ '' if active_count == 1 else 's' }}{% if stats.overdue_count %}, <b>{{ stats.overdue_count }} overdue</b>{% endif %}</div>
+  <h1>Dashboard</h1>
+  <div class="header-actions">
+    <a href="{{ url_for('sales_page') }}" class="btn">Sales & Growth</a>
+    <a href="{{ url_for('weekly_review') }}" class="btn">Weekly Review</a>
   </div>
 </div>
 
-<h2 class="sec">Order pipeline <span class="sec-note">Today, across all confirmed orders</span></h2>
-<div class="pipeline">
-  {% for s in stages %}
-  <div class="pipe {{ 'pipe-done' if loop.last }}">
-    <div class="pipe-name">{{ s.label }}</div>
-    <div class="pipe-count">{{ s.count }}</div>
-    <div class="pipe-val">Rs. {{ s.value|inr }}</div>
-    <div class="pipe-bar"><i style="width: {{ s.pct }}%"></i></div>
-  </div>
+{# Priority Actions #}
+{% if priority_actions %}
+<div class="priority-actions">
+  <h2 class="sec">Priority Actions</h2>
+  {% for a in priority_actions %}
+  <a href="{{ a.link }}" class="priority-card priority-{{ a.color }}">
+    <span class="priority-count">{{ a.count }}</span>
+    <span class="priority-text">{{ a.text }}</span>
+  </a>
   {% endfor %}
 </div>
+{% endif %}
 
-<h2 class="sec">Money to collect <span class="sec-note">Today, using your {{ settings.advance_percent }}% advance term</span></h2>
-<div class="stats-grid stats-3">
+{# Confirmed Orders at a Glance + Monthly Target #}
+<div class="stats-grid" style="margin-top:24px">
   <div class="stat-card">
-    <span class="stat-label">Advance to collect</span>
-    <span class="stat-value">Rs. {{ stats.advance_due|inr }}</span>
-    <span class="stat-sub">{{ stats.advance_lines }} product{{ '' if stats.advance_lines == 1 else 's' }} waiting for advance</span>
+    <div class="stat-label">Confirmed Orders</div>
+    <div class="stat-value">{{ confirmed_orders_count }}</div>
+    <div class="stat-sub">Rs. {{ confirmed_order_value|inr }} total value</div>
   </div>
   <div class="stat-card">
-    <span class="stat-label">Balance to collect</span>
-    <span class="stat-value">Rs. {{ stats.balance_due|inr }}</span>
-    <span class="stat-sub">{{ stats.balance_lines }} dispatched product{{ '' if stats.balance_lines == 1 else 's' }} not yet paid</span>
-  </div>
-  <div class="stat-card {{ 'stat-card-alert' if stats.overdue_count }}">
-    <span class="stat-label">Overdue and unpaid</span>
-    <span class="stat-value">Rs. {{ stats.overdue_unpaid|inr }}</span>
-    <span class="stat-sub">{{ stats.overdue_count }} order{{ '' if stats.overdue_count == 1 else 's' }} past delivery date</span>
+    <div class="stat-label">Monthly Target Progress</div>
+    <div class="stat-value">{{ target_pct_raw }}%</div>
+    <div class="target-bar">
+      <div class="target-fill" style="width:{{ target_pct }}%"></div>
+    </div>
+    <div class="stat-sub">Rs. {{ month_confirmed|inr }} / Rs. {{ monthly_target|inr }}</div>
   </div>
 </div>
 
-<h2 class="sec">Overdue orders <span class="sec-note">Oldest delivery date first</span></h2>
-{% if overdue_orders %}
+{# Follow-ups Due Today #}
+<h2 class="sec">Follow-ups Due Today
+  <span class="sec-note">{{ followups_today_total }} total</span>
+</h2>
+{% if followups_today %}
 <div class="table-wrap">
   <table class="data-table">
-    <thead><tr><th>Customer</th><th>Delivery</th><th>Late by</th><th>Stage</th><th></th></tr></thead>
+    <thead>
+      <tr><th>Customer</th><th>Company</th><th>Partner</th><th>Status</th><th></th></tr>
+    </thead>
     <tbody>
-      {% for o in overdue_orders %}
+      {% for e in followups_today %}
       <tr>
-        <td class="cust"><a href="{{ url_for('enquiry_detail', eid=o.row.id) }}">{{ o.row.customer_name }}</a></td>
-        <td class="cell-date" data-label="Delivery">{{ o.row.delivery_date|fdate }}</td>
-        <td data-label="Late by"><span class="late">{{ o.overdue_days }} day{{ '' if o.overdue_days == 1 else 's' }}</span></td>
-        <td data-label="Stage"><span class="tag tag-stage-{{ o.stage }}">{{ o.stage_label }}</span></td>
-        <td class="nowrap act-cell"><a href="{{ url_for('enquiry_detail', eid=o.row.id) }}" class="link-quiet">Open</a></td>
+        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}">{{ e.customer_name }}</a></td>
+        <td>{{ e.company_name or '-' }}</td>
+        <td>{{ e.partner_name or '-' }}</td>
+        <td><span class="status-badge status-{{ e.status }}">{{ e.status }}</span></td>
+        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="link-quiet">View</a></td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
-{% if stats.overdue_count > overdue_orders|length %}
-<p class="see-all"><a href="{{ url_for('orders_page', sort='delivery', dir='asc') }}">See all {{ stats.overdue_count }} overdue orders</a></p>
+{% if followups_today_total > 5 %}
+<p class="see-all"><a href="{{ url_for('followups_page') }}">See all {{ followups_today_total }} follow-ups</a></p>
 {% endif %}
 {% else %}
-<p class="empty-state">No overdue orders.</p>
+<p class="empty-state">No follow-ups due today.</p>
 {% endif %}
 
-<h2 class="sec">Enquiries and sales <span class="sec-note">{{ period_label }}, by enquiry date</span></h2>
-<div class="filter-tabs">
-  {% for key, label in periods.items() %}
-  <a href="{{ url_for('dashboard', period=key) }}" class="{{ 'active' if period == key }}">{{ label }}</a>
-  {% endfor %}
-  <a href="#custom-range" class="{{ 'active' if period == 'custom' }}">Custom range</a>
-</div>
-<form method="GET" action="{{ url_for('dashboard') }}" class="date-range-form {{ 'open' if period == 'custom' }}" id="custom-range">
-  <input type="hidden" name="period" value="custom">
-  <label>From <input type="date" name="from" value="{{ custom_from }}"></label>
-  <label>To <input type="date" name="to" value="{{ custom_to }}"></label>
-  <button type="submit" class="btn">Apply</button>
-</form>
-
-<div class="stats-grid stats-4">
-  <div class="stat-card">
-    <span class="stat-label">Enquiries received</span>
-    <span class="stat-value">{{ stats.total_enquiries }}</span>
-  </div>
-  <div class="stat-card">
-    <span class="stat-label">Became orders</span>
-    <span class="stat-value">{{ stats.confirmed_count }}</span>
-    <span class="stat-sub">Rs. {{ stats.confirmed_value|inr }} order value</span>
-  </div>
-  <div class="stat-card">
-    <span class="stat-label">Conversion rate</span>
-    <span class="stat-value">{{ stats.conversion_rate }}%</span>
-    <span class="stat-sub">of enquiries confirmed</span>
-  </div>
-  <div class="stat-card">
-    <span class="stat-label">Average quote value</span>
-    <span class="stat-value">Rs. {{ stats.avg_quote_value|round|inr }}</span>
-  </div>
-</div>
-
-<h3 class="sub-h">Products enquired about</h3>
-{% if by_category %}
-<div class="bar-chart">
-  {% for row in by_category %}
-  <div class="bar-row">
-    <span class="bar-label">{{ row.cat }}</span>
-    <div class="bar-track"><div class="bar-fill" style="width: {{ (row.c / max_cat * 100) | round(1) }}%"></div></div>
-    <span class="bar-count">{{ row.c }}</span>
-  </div>
-  {% endfor %}
+{# Recent Confirmed Orders #}
+<h2 class="sec">Recent Confirmed Orders</h2>
+{% if recent_confirmed %}
+<div class="table-wrap">
+  <table class="data-table">
+    <thead>
+      <tr><th>Customer</th><th>Company</th><th>Value</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for e in recent_confirmed %}
+      <tr>
+        <td class="cust"><a href="{{ url_for('enquiry_detail', eid=e.id) }}">{{ e.customer_name }}</a></td>
+        <td>{{ e.company_name or '-' }}</td>
+        <td>Rs. {{ e.order_value|inr }}</td>
+        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="link-quiet">View</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
 </div>
 {% else %}
-<p class="empty-state">No enquiries in this period.</p>
+<p class="empty-state">No confirmed orders yet.</p>
 {% endif %}
 
-<p class="muted small" style="margin-top:22px">
-  The pipeline, money and overdue sections always show today's position and ignore the period above.
-  Enquiries and sales follow the period, using each enquiry's Enquiry Date. Advance and balance amounts
-  use the advance percentage in Settings. Overdue means a confirmed order past its delivery date with
-  balance still unpaid.
-</p>
+<style>
+.priority-actions { display:flex; flex-direction:column; gap:8px; }
+.priority-card { display:flex; align-items:center; gap:14px; padding:14px 18px; background:var(--panel); border:1px solid var(--line); border-radius:10px; text-decoration:none; color:var(--ink); }
+.priority-card:hover { border-color:var(--accent); }
+.priority-count { font-size:1.4rem; font-weight:700; min-width:40px; text-align:center; font-variant-numeric:tabular-nums; }
+.priority-text { font-size:0.95rem; }
+.priority-danger .priority-count { color:var(--danger); }
+.priority-danger { border-left:3px solid var(--danger); }
+.priority-warn .priority-count { color:#b45309; }
+.priority-warn { border-left:3px solid #f59e0b; }
+.priority-ok .priority-count { color:var(--ok); }
+.priority-ok { border-left:3px solid var(--ok); }
+.target-bar { height:8px; background:var(--line-soft); border-radius:999px; overflow:hidden; margin:8px 0 4px; }
+.target-fill { height:100%; background:var(--accent); border-radius:999px; transition:width 0.3s; }
+.status-badge { padding:1px 7px; border-radius:999px; font-size:0.8em; font-weight:600; white-space:nowrap; }
+.status-qualified,.status- { background:#e8f4fd; color:#0a6ebd; }
+.status-quotation_sent { background:#fff3cd; color:#856404; }
+.status-follow_up { background:#d1ecf1; color:#0c5460; }
+.status-postponed { background:#f8d7da; color:#842029; }
+.status-lost { background:#f5c2c7; color:#58151c; }
+.status-confirmed { background:#d1e7dd; color:#0a3622; }
+.status-partially_confirmed { background:#cfe2ff; color:#084298; }
+</style>
 {% endblock %}

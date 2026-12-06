@@ -6,10 +6,10 @@ security, audit history, dashboard improvements, finance modules, and inventory 
 preserving all existing data, functionality, and the existing visual design language.
 
 ## Seven implementation phases
-1. **Foundation and security** ← completed this session
-2. Master data and historical reconciliation
-3. Enquiries, quotations and orders
-4. Dashboard, sales growth and feedback
+1. **Foundation and security** ← completed
+2. **Master data and historical reconciliation** ← completed
+3. **Enquiries, quotations and orders** ← completed
+4. **Dashboard, sales intelligence, customer intelligence and feedback** ← completed
 5. Finance, Tally and commissions
 6. Inventory and weekly reporting
 7. Final testing and deployment
@@ -349,5 +349,146 @@ All Phase 3 tests use isolated temp DBs (deleted after each test class). Phase 1
 
 ---
 
-## Phase 4 — Next
-Dashboard, sales growth and feedback (requirements to be provided).
+## Phase 4 — Dashboard, sales intelligence, customer intelligence and feedback  (COMPLETED 2026-12-06)
+
+### Completed tasks
+
+**A. Outstanding Phase 3 items**
+- [x] Customer typeahead on enquiry add/edit form (wired to existing `/api/customers/search`)
+- [x] Quick action buttons on enquiry list (View + Quote buttons)
+- [x] Quick action buttons on orders list (View button)
+- [x] Pagination on enquiry list (25 per page)
+- [x] Filter state preservation (back link on detail page, pagination carries filters)
+- [x] Removed `item_order_advance_stage` route (advance-stage button)
+
+**B. Navigation redesign**
+- [x] Replaced top-tab navigation with 218px sticky sidebar
+- [x] Hamburger menu on mobile (<=768px), sidebar slides in as overlay
+- [x] Sidebar sections: main nav, Admin section (admin-only), footer with user/logout
+- [x] Topbar hidden on desktop, shown on mobile with hamburger
+
+**C. Business Dashboard (/dashboard)**
+- [x] Rebuilt as daily command centre
+- [x] Priority Actions (7 rule-based groups, show top 5)
+  - Overdue follow-ups, due today, stale quotations, high-value no follow-up,
+    upcoming dispatches, legacy enquiries, customer reactivation
+- [x] Confirmed Orders at a Glance (count + total value)
+- [x] Monthly Target Progress bar (configurable target)
+- [x] Follow-ups Due Today table (top 5, link to full list)
+- [x] Recent Confirmed Orders table (last 5)
+
+**D. Sales & Growth (/sales)**
+- [x] Pipeline Summary (enquiries, active pipeline, confirmed)
+- [x] Lost Enquiries by reason (bar chart)
+- [x] Follow-up Performance (avg days, no-followup, overdue counts)
+- [x] Product/Industry/Source Performance tables
+- [x] Partner Activity table
+- [x] Salesperson Performance with quarterly targets
+- [x] Customer Concentration (top 5 by confirmed value with share %)
+- [x] Date range + partner + salesperson filters
+
+**E. Salesperson Performance**
+- [x] Migration 020 — `salesperson_quarterly_targets` table
+- [x] Default Rs 50 lakh/quarter, configurable per salesperson per quarter
+- [x] Achievement percentage, remaining target, new customers metric
+
+**F. Customer Intelligence**
+- [x] Extended `/masters/customers` with last order date, inactivity badges (warn/alert)
+- [x] Inactivity filter (active/warn/alert)
+- [x] Merge suggestion indicator on customer list
+- [x] Extended customer profile with confirmed value, products purchased, repeat business indicator
+- [x] Reactivation flag on customer profile
+
+**G. Growth Calculator (/sales/growth-calculator)**
+- [x] Client-side vanilla JS calculator
+- [x] Inputs: annual target, avg order value, conversion rate, enquiries per month
+- [x] Outputs: orders needed, enquiries needed, projected revenue, gap/surplus
+
+**H. Feedback Feature**
+- [x] Migration 021 — feedback, feedback_attachments, feedback_status_history tables
+- [x] Image upload with magic byte validation (PNG/JPEG/WebP only)
+- [x] 5 MB max per file, 3 attachments max
+- [x] EXIF stripping if Pillow available (graceful skip if not)
+- [x] Routes: list, submit, detail, status update (admin), attachment serving
+- [x] Floating "Give Feedback" button on all pages (modal form)
+- [x] Access control: partners see own feedback only; admins see all
+- [x] Status workflow: new -> under_review -> planned -> resolved / not_required
+- [x] Status history with notes
+
+**I. Weekly Review (/sales/weekly-review)**
+- [x] Read-only page showing current week data
+- [x] New enquiries, confirmed this week, follow-ups completed, lost this week
+- [x] Upcoming dispatches (next 7 days)
+- [x] Priority actions (same as dashboard)
+
+**J. Settings additions**
+- [x] Migration 019 — dashboard/reporting settings
+- [x] New fields: monthly_target, v2_live_date, high_value_enquiry_threshold,
+      customer_inactivity_days_warn, customer_inactivity_days_alert
+- [x] Dashboard & Reporting section in settings form
+
+### Files changed
+| File | Change |
+|------|--------|
+| `app.py` | Migrations 019-021, priority actions, new dashboard/sales/growth/weekly/feedback/settings routes, removed old duplicate routes, removed advance-stage route, pagination on enquiries (~1000 lines added) |
+| `templates/base.html` | Complete rewrite: sidebar navigation, mobile hamburger, feedback floating button + modal |
+| `templates/dashboard.html` | Complete rewrite: priority actions, monthly target, follow-ups today, recent orders |
+| `templates/list.html` | Pagination controls, quick action buttons (View + Quote) |
+| `templates/orders.html` | Quick action button styling |
+| `templates/detail.html` | Back link with referrer preservation |
+| `templates/form.html` | Customer typeahead (wired to `/api/customers/search`) |
+| `templates/settings.html` | Dashboard & Reporting section |
+| `templates/masters_customers.html` | Inactivity badges, inactivity filter, merge indicator |
+| `templates/masters_customer_profile.html` | Intelligence section: last order, products, repeat, reactivation |
+| `templates/sales.html` | New: full sales analytics page |
+| `templates/growth_calculator.html` | New: client-side growth calculator |
+| `templates/weekly_review.html` | New: weekly review snapshot |
+| `templates/feedback_list.html` | New: feedback list |
+| `templates/feedback_detail.html` | New: feedback detail with status management |
+| `static/style.css` | Sidebar layout, mobile responsive, feedback button/modal, pagination, typeahead, two-panel layout |
+| `test_phase4.py` | Phase 4 test suite: 42 tests across 17 test classes |
+| `V2_PROGRESS.md` | This section |
+
+### Migrations
+| Version | Name | Description |
+|---------|------|-------------|
+| 19 | dashboard settings | monthly_target, v2_live_date, high_value_enquiry_threshold, customer_inactivity_days |
+| 20 | salesperson quarterly targets | salesperson_quarterly_targets table (year, quarter, target_amount) |
+| 21 | feedback tables | feedback, feedback_attachments, feedback_status_history |
+
+### Test results
+```
+Phase 1: 30 passed, 0 failed
+Phase 2: 58 passed, 0 failed
+Phase 3: 61 passed, 0 failed
+Phase 4: 42 passed, 0 failed
+Total:  191 passed, 0 failed
+```
+
+### Technical decisions
+- **Sidebar navigation**: 218px fixed sidebar replaces the crowded top-tab bar. On mobile (<=768px),
+  sidebar is hidden and toggled via hamburger button with overlay. Topbar is desktop-hidden, mobile-visible.
+- **Priority actions**: 7 priority levels checked in order; only top 5 shown. Each is a clickable
+  card linking to the relevant filtered page. Priority levels cover follow-ups, dispatches, stale
+  quotations, high-value enquiries, legacy data, and customer reactivation.
+- **Growth calculator**: Pure client-side JS with no server calls. Indian number formatting
+  (Cr/L) for readability. Recalculates on every input change.
+- **Feedback image validation**: Magic byte checking (not content-type or extension) for PNG, JPEG,
+  WebP. EXIF stripping via Pillow with ImportError fallback since Pillow is not in requirements.txt.
+- **Customer intelligence**: Inactivity thresholds are configurable via settings. Badge logic runs
+  in Python (not SQL) for simpler template logic. Merge suggestion check is per-customer query.
+- **Pagination**: 25 items per page. All filter parameters carried through pagination links.
+  Total count computed from full result set before slicing.
+
+### Unresolved issues / notes for Phase 5
+- Salesperson quarterly targets can be set via direct DB insert; no admin UI for editing targets yet.
+- Feedback file storage is on local filesystem (`feedback_uploads/`). Railway ephemeral storage
+  means uploads may be lost on redeploy. Consider S3/Cloudflare R2 in Phase 5 or later.
+- The `enquiry_reviews` table referenced by Priority 6 (legacy enquiries) may need a review UI
+  to be useful in practice.
+- Commission calculations still deferred to Phase 5.
+
+---
+
+## Phase 5 — Next
+Finance, Tally and commissions (requirements to be provided).

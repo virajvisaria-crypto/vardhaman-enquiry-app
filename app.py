@@ -10,6 +10,8 @@ import time
 import tempfile
 import difflib
 import string
+import uuid
+import math
 from collections import defaultdict
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
@@ -17,7 +19,7 @@ from email.mime.text import MIMEText
 from functools import wraps
 from urllib.parse import quote as urlquote
 
-from flask import Flask, g, render_template, request, redirect, url_for, session, flash, Response, abort
+from flask import Flask, g, render_template, request, redirect, url_for, session, flash, Response, abort, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
@@ -67,6 +69,12 @@ DEFAULT_SETTINGS = {
     "followup_days_after_sent": "3",
     "default_advance_pct": "0",
     "default_credit_days": "30",
+    # Phase 4 defaults
+    "monthly_target": "4166667",
+    "v2_live_date": "",
+    "high_value_enquiry_threshold": "50000",
+    "customer_inactivity_days_warn": "60",
+    "customer_inactivity_days_alert": "90",
 }
 
 
@@ -783,6 +791,85 @@ def _migration_018_phase3_indexes(db):
     db.execute("CREATE INDEX IF NOT EXISTS idx_invoices_enquiry ON invoices(enquiry_id)")
 
 
+# ---------------------------------------------------------------------------
+# Phase 4 migrations (19-21)
+# ---------------------------------------------------------------------------
+
+def _migration_019_dashboard_settings(db):
+    """Seed Phase 4 dashboard/reporting settings."""
+    phase4_defaults = {
+        "monthly_target": "4166667",
+        "v2_live_date": "",
+        "high_value_enquiry_threshold": "50000",
+        "customer_inactivity_days_warn": "60",
+        "customer_inactivity_days_alert": "90",
+    }
+    for k, v in phase4_defaults.items():
+        row = db.execute("SELECT key FROM settings WHERE key = ?", (k,)).fetchone()
+        if row is None:
+            db.execute("INSERT INTO settings (key, value) VALUES (?, ?)", (k, v))
+    db.commit()
+
+
+def _migration_020_salesperson_quarterly_targets(db):
+    """Create salesperson_quarterly_targets table."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS salesperson_quarterly_targets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            salesperson_id INTEGER NOT NULL REFERENCES salespersons(id),
+            year INTEGER NOT NULL,
+            quarter INTEGER NOT NULL CHECK(quarter BETWEEN 1 AND 4),
+            target_amount REAL NOT NULL DEFAULT 5000000,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE(salesperson_id, year, quarter)
+        )
+    """)
+    db.commit()
+
+
+def _migration_021_feedback(db):
+    """Create feedback, feedback_attachments, feedback_status_history tables."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            submitted_by INTEGER NOT NULL REFERENCES users(id),
+            feedback_type TEXT NOT NULL CHECK(feedback_type IN ('not_working','confusing','info_needed','feature_suggestion')),
+            description TEXT NOT NULL,
+            page_url TEXT,
+            record_ref TEXT,
+            status TEXT NOT NULL DEFAULT 'new' CHECK(status IN ('new','under_review','planned','resolved','not_required')),
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            resolved_at TEXT,
+            resolution_notes TEXT
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS feedback_attachments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            feedback_id INTEGER NOT NULL REFERENCES feedback(id),
+            filename TEXT NOT NULL,
+            original_filename TEXT NOT NULL,
+            file_size INTEGER NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS feedback_status_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            feedback_id INTEGER NOT NULL REFERENCES feedback(id),
+            changed_by INTEGER NOT NULL REFERENCES users(id),
+            old_status TEXT,
+            new_status TEXT NOT NULL,
+            notes TEXT,
+            changed_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS idx_feedback_submitted_by ON feedback(submitted_by)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback(status)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_feedback_attachments_fid ON feedback_attachments(feedback_id)")
+    db.commit()
+
+
 # Ordered list of (version, name, callable).  Add new migrations here.
 _MIGRATIONS = [
     (1, "audit_log table",   _migration_001_audit_log),
@@ -804,6 +891,10 @@ _MIGRATIONS = [
     (16, "invoices table", _migration_016_invoices),
     (17, "enquiry reviews", _migration_017_enquiry_reviews),
     (18, "phase3 indexes", _migration_018_phase3_indexes),
+    # Phase 4
+    (19, "dashboard settings", _migration_019_dashboard_settings),
+    (20, "salesperson quarterly targets", _migration_020_salesperson_quarterly_targets),
+    (21, "feedback tables", _migration_021_feedback),
 ]
 
 
@@ -1342,7 +1433,7 @@ def account_password():
 
 @app.route("/")
 def index():
-    return redirect(url_for("enquiries"))
+    return redirect(url_for("dashboard"))
 
 
 ARCHIVE_DAYS = 180  # ~6 months
@@ -1383,13 +1474,25 @@ def enquiries():
                         delivery_from=delivery_from or None, delivery_to=delivery_to or None,
                         sort=col, dir=next_dir)
 
+    # Pagination
+    page_size = 25
+    total_count = len(results)
+    total_pages = max(1, math.ceil(total_count / page_size))
+    try:
+        page = int(request.args.get("page", "1"))
+    except (ValueError, TypeError):
+        page = 1
+    page = max(1, min(page, total_pages))
+    paginated = results[(page - 1) * page_size : page * page_size]
+
     return render_template(
-        "list.html", enquiries=results, q=q, product_filter=product_filter,
+        "list.html", enquiries=paginated, q=q, product_filter=product_filter,
         delivery_from=delivery_from, delivery_to=delivery_to, all_categories=all_categories,
         sort=sort, sort_dir=sort_dir, sort_link=sort_link, archive=False,
         status_filter=status_filter, partner_filter=partner_filter,
         salesperson_id=salesperson_id, followup_due=followup_due, source_filter=source_filter,
         all_salespeople=all_salespeople, all_sources=all_sources,
+        page=page, total_pages=total_pages, total_count=total_count,
     )
 
 
@@ -1871,24 +1974,6 @@ def item_order_update(eid, item_id):
     return redirect(url_for("enquiry_detail", eid=eid))
 
 
-@app.route("/enquiry/<int:eid>/item/<int:item_id>/order/advance-stage", methods=["POST"])
-@login_required
-def item_order_advance_stage(eid, item_id):
-    """Advance one item by one stage. Kept for backward compatibility.
-    Note: this route is used by legacy quick-advance buttons; the Phase 3 dispatch
-    workflow provides a more structured alternative."""
-    db = get_db()
-    item = db.execute("SELECT * FROM enquiry_items WHERE id = ? AND enquiry_id = ?", (item_id, eid)).fetchone()
-    if item is not None:
-        old_stage = _current_stage(item)
-        _advance_item(db, item, now_str())
-        db.commit()
-        log_audit("order_advance_stage", "enquiry_item", item_id,
-                  old_values={"stage": old_stage, "enquiry_id": eid},
-                  new_values={"stage": STAGE_ORDER[min(STAGE_RANK[old_stage] + 1, 3)]})
-    return redirect(_safe_next(request.form.get("next"), url_for("enquiry_detail", eid=eid)))
-
-
 @app.route("/enquiry/<int:eid>/order/advance-all", methods=["POST"])
 @login_required
 def order_advance_all(eid):
@@ -2041,165 +2126,7 @@ def _period_range(period, today):
 PIPELINE_LABELS = ["Confirmed", "Advance received", "Dispatched", "Balance received"]
 
 
-@app.route("/dashboard")
-@login_required
-def dashboard():
-    db = get_db()
-    period = request.args.get("period", "month")
-    custom_from = request.args.get("from", "").strip()
-    custom_to = request.args.get("to", "").strip()
-    today = today_ist()
-    advance_pct = _advance_pct(get_settings())
-
-    # ---- "Right now": the live pipeline. Never depends on the period picker,
-    # so it always matches the Orders page. ----
-    orders = _query_orders(True, "", "asc")
-    order_values = {
-        r["enquiry_id"]: _to_float(r["v"])
-        for r in db.execute(
-            "SELECT enquiry_id, SUM(rate * quantity) v FROM enquiry_items WHERE confirmed = 1 GROUP BY enquiry_id"
-        ).fetchall()
-    }
-    stage_counts = [0, 0, 0, 0]
-    stage_values = [0.0, 0.0, 0.0, 0.0]
-    for o in orders:
-        stage_counts[o["stage_index"]] += 1
-        stage_values[o["stage_index"]] += order_values.get(o["row"]["id"], 0.0)
-    biggest = max(stage_counts) or 1
-    stages = [
-        {"label": PIPELINE_LABELS[k], "count": stage_counts[k], "value": round(stage_values[k], 2),
-         "pct": round(100 * stage_counts[k] / biggest)}
-        for k in range(4)
-    ]
-    active_count = sum(stage_counts[:3])
-
-    advance_due = balance_due = 0.0
-    advance_lines = balance_lines = 0
-    for r in db.execute(
-        "SELECT rate, quantity, advance_received, dispatched FROM enquiry_items "
-        "WHERE confirmed = 1 AND balance_received = 0"
-    ).fetchall():
-        value = _to_float(r["rate"]) * (_to_float(r["quantity"], 1.0) or 1.0)
-        if not r["advance_received"]:
-            advance_due += value * advance_pct / 100
-            advance_lines += 1
-        if r["dispatched"]:
-            balance_due += value * (100 - advance_pct) / 100
-            balance_lines += 1
-
-    overdue_orders = sorted((o for o in orders if o["overdue"]), key=lambda o: o["row"]["delivery_date"] or "")
-    overdue_unpaid = 0.0
-    for r in db.execute(
-        """SELECT i.rate, i.quantity, i.advance_received FROM enquiry_items i
-           JOIN enquiries e ON e.id = i.enquiry_id
-           WHERE i.confirmed = 1 AND i.balance_received = 0
-           AND e.delivery_date IS NOT NULL AND e.delivery_date != '' AND e.delivery_date < ?""",
-        (today.isoformat(),),
-    ).fetchall():
-        value = _to_float(r["rate"]) * (_to_float(r["quantity"], 1.0) or 1.0)
-        overdue_unpaid += value * (100 - advance_pct) / 100 if r["advance_received"] else value
-
-    # ---- "In this period": enquiries and sales, filtered by Enquiry Date ----
-    if period == "custom" and custom_from and custom_to:
-        date_clause = "WHERE e.enquiry_date BETWEEN ? AND ?"
-        date_params = (custom_from, custom_to)
-        period_label = f"{fdate(custom_from)} to {fdate(custom_to)}"
-    else:
-        if period not in PERIODS:
-            period = "month"
-        date_from, date_to = _period_range(period, today)
-        period_label = PERIODS[period]
-        if date_from:
-            date_clause = "WHERE e.enquiry_date BETWEEN ? AND ?"
-            date_params = (date_from.isoformat(), date_to.isoformat())
-        else:
-            date_clause = ""
-            date_params = ()
-    and_or_where = " AND" if date_clause else "WHERE"
-
-    total_enquiries = db.execute(
-        f"SELECT COUNT(*) c FROM enquiries e {date_clause}", date_params
-    ).fetchone()["c"]
-    confirmed_count = db.execute(
-        f"""SELECT COUNT(DISTINCT e.id) c FROM enquiries e JOIN enquiry_items i ON i.enquiry_id = e.id
-            {date_clause}{and_or_where} i.confirmed = 1""",
-        date_params,
-    ).fetchone()["c"]
-    confirmed_value = db.execute(
-        f"""SELECT COALESCE(SUM(i.rate * i.quantity), 0) v FROM enquiries e JOIN enquiry_items i ON i.enquiry_id = e.id
-            {date_clause}{and_or_where} i.confirmed = 1""",
-        date_params,
-    ).fetchone()["v"]
-    conversion_rate = round(100 * confirmed_count / total_enquiries, 1) if total_enquiries else 0
-
-    per_enquiry_totals = db.execute(
-        f"""SELECT SUM(i.rate * i.quantity) total FROM enquiries e JOIN enquiry_items i ON i.enquiry_id = e.id
-            {date_clause} GROUP BY e.id""",
-        date_params,
-    ).fetchall()
-    totals = [r["total"] for r in per_enquiry_totals if r["total"] is not None]
-    avg_quote_value = round(sum(totals) / len(totals), 2) if totals else 0
-
-    by_category = db.execute(
-        f"""SELECT COALESCE(NULLIF(TRIM(i.product_category), ''), 'Uncategorized') cat, COUNT(*) c
-            FROM enquiries e JOIN enquiry_items i ON i.enquiry_id = e.id
-            {date_clause} GROUP BY cat ORDER BY c DESC LIMIT 8""",
-        date_params,
-    ).fetchall()
-    max_cat = max([r["c"] for r in by_category], default=1)
-
-    stats = {
-        "total_enquiries": total_enquiries,
-        "confirmed_count": confirmed_count,
-        "confirmed_value": round(confirmed_value, 2),
-        "conversion_rate": conversion_rate,
-        "avg_quote_value": avg_quote_value,
-        "advance_due": round(advance_due, 2), "advance_lines": advance_lines,
-        "balance_due": round(balance_due, 2), "balance_lines": balance_lines,
-        "overdue_count": len(overdue_orders), "overdue_unpaid": round(overdue_unpaid, 2),
-    }
-    return render_template(
-        "dashboard.html", stats=stats, stages=stages, active_count=active_count,
-        overdue_orders=overdue_orders[:6], by_category=by_category, max_cat=max_cat,
-        period=period, periods=PERIODS, period_label=period_label,
-        custom_from=custom_from, custom_to=custom_to,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Settings (admin only)
-# ---------------------------------------------------------------------------
-
-@app.route("/settings", methods=["GET", "POST"])
-@login_required
-@admin_required
-def settings_page():
-    db = get_db()
-    if request.method == "POST":
-        try:
-            pct = float(request.form.get("advance_percent", "").strip())
-            days = int(request.form.get("balance_days", "").strip())
-            if not 0 <= pct <= 100 or days < 0:
-                raise ValueError
-        except ValueError:
-            flash("Advance must be a number from 0 to 100 and balance days a whole number. Nothing was saved.", "error")
-            return redirect(url_for("settings_page"))
-        old_settings = get_settings()
-        new_settings = {}
-        for key in DEFAULT_SETTINGS.keys():
-            value = request.form.get(key, "").strip()
-            new_settings[key] = value
-            db.execute(
-                "INSERT INTO settings (key, value) VALUES (?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (key, value),
-            )
-        db.commit()
-        log_audit("settings_update", "settings", None,
-                  old_values=old_settings, new_values=new_settings)
-        flash("Settings updated.", "success")
-        return redirect(url_for("settings_page"))
-    return render_template("settings.html", settings=get_settings())
+# (Old dashboard and settings_page routes removed — replaced by Phase 4 versions below)
 
 
 @app.route("/settings/partners")
@@ -2644,65 +2571,7 @@ def masters_supply_types_toggle(sid):
 # Customers Master
 # ---------------------------------------------------------------------------
 
-@app.route("/masters/customers")
-@login_required
-def masters_customers():
-    db = get_db()
-    q = request.args.get("q", "").strip()
-    query = """
-        SELECT c.*, i.name as industry_name,
-               COUNT(DISTINCT e.id) as enquiry_count,
-               COUNT(DISTINCT CASE WHEN ei.confirmed=1 THEN ei.id END) as confirmed_item_count
-        FROM customers c
-        LEFT JOIN industries i ON i.id = c.industry_id
-        LEFT JOIN enquiries e ON e.customer_id = c.id
-        LEFT JOIN enquiry_items ei ON ei.enquiry_id = e.id
-    """
-    if q:
-        query += " WHERE c.company_name LIKE ? OR c.contact_person LIKE ?"
-        query += " GROUP BY c.id ORDER BY c.company_name"
-        customers = db.execute(query, (f"%{q}%", f"%{q}%")).fetchall()
-    else:
-        query += " GROUP BY c.id ORDER BY c.company_name"
-        customers = db.execute(query).fetchall()
-    industries = db.execute("SELECT * FROM industries WHERE is_active=1 ORDER BY name").fetchall()
-    return render_template("masters_customers.html", customers=customers, industries=industries, q=q)
-
-
-@app.route("/masters/customers/<int:cid>")
-@login_required
-def masters_customer_profile(cid):
-    db = get_db()
-    customer = db.execute(
-        "SELECT c.*, i.name as industry_name FROM customers c LEFT JOIN industries i ON i.id=c.industry_id WHERE c.id=?",
-        (cid,)
-    ).fetchone()
-    if not customer:
-        flash("Customer not found.", "error")
-        return redirect(url_for("masters_customers"))
-    aliases = db.execute("SELECT * FROM customer_aliases WHERE customer_id=?", (cid,)).fetchall()
-    enquiries = db.execute("SELECT * FROM enquiries WHERE customer_id=? ORDER BY enquiry_date DESC", (cid,)).fetchall()
-    enquiry_ids = [e["id"] for e in enquiries]
-    confirmed_items = []
-    confirmed_value = 0.0
-    if enquiry_ids:
-        placeholders = ",".join("?" * len(enquiry_ids))
-        confirmed_items = db.execute(
-            f"SELECT ei.*, e.enquiry_date FROM enquiry_items ei JOIN enquiries e ON e.id=ei.enquiry_id "
-            f"WHERE ei.confirmed=1 AND ei.enquiry_id IN ({placeholders})",
-            enquiry_ids,
-        ).fetchall()
-        confirmed_value = sum(
-            _to_float(i["rate"]) * _to_float(i["quantity"], 1.0)
-            for i in confirmed_items
-        )
-    industries = db.execute("SELECT * FROM industries WHERE is_active=1 ORDER BY name").fetchall()
-    return render_template(
-        "masters_customer_profile.html",
-        customer=customer, aliases=aliases, enquiries=enquiries,
-        confirmed_items=confirmed_items, confirmed_value=confirmed_value,
-        industries=industries,
-    )
+# (Old masters_customers and masters_customer_profile removed — replaced by Phase 4 versions below)
 
 
 @app.route("/masters/customers/add", methods=["POST"])
@@ -4567,6 +4436,941 @@ def _query_enquiries(q, product_filter, delivery_from, delivery_to, sort, sort_d
     if sort in sort_keys:
         results.sort(key=sort_keys[sort], reverse=(sort_dir == "desc"))
     return results
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Updated Dashboard — daily command centre
+# ---------------------------------------------------------------------------
+
+def _get_priority_actions(db, settings):
+    """Return up to 5 priority action cards for the dashboard."""
+    today = today_ist()
+    today_s = today.isoformat()
+    actions = []
+
+    high_value_threshold = _to_float(settings.get("high_value_enquiry_threshold", "50000"), 50000)
+    inactivity_days = int(_to_float(settings.get("customer_inactivity_days_alert", "90"), 90))
+
+    # Priority 1: Overdue follow-ups
+    overdue_fu = db.execute(
+        "SELECT COUNT(*) c FROM enquiries WHERE next_followup_date < ? AND next_followup_date != '' "
+        "AND next_followup_date IS NOT NULL AND status IN ('quotation_sent','follow_up')",
+        (today_s,),
+    ).fetchone()["c"]
+    if overdue_fu:
+        actions.append({
+            "priority": 1, "count": overdue_fu,
+            "text": f"{overdue_fu} enquir{'y is' if overdue_fu == 1 else 'ies are'} overdue for follow-up",
+            "link": url_for("enquiries", followup_due="overdue"),
+            "color": "danger",
+        })
+
+    # Priority 2: Follow-ups due today
+    due_today = db.execute(
+        "SELECT COUNT(*) c FROM enquiries WHERE next_followup_date = ? "
+        "AND status NOT IN ('lost','confirmed','partially_confirmed')",
+        (today_s,),
+    ).fetchone()["c"]
+    if due_today:
+        actions.append({
+            "priority": 2, "count": due_today,
+            "text": f"{due_today} follow-up{'s' if due_today != 1 else ''} due today",
+            "link": url_for("followups_page"),
+            "color": "accent",
+        })
+
+    # Priority 3: Quotations sent >14 days ago with no follow-up
+    cutoff_14 = (today - timedelta(days=14)).isoformat()
+    stale_sent = db.execute(
+        "SELECT COUNT(*) c FROM enquiries WHERE status='quotation_sent' AND enquiry_date < ? "
+        "AND (next_followup_date IS NULL OR next_followup_date = '')",
+        (cutoff_14,),
+    ).fetchone()["c"]
+    if stale_sent:
+        actions.append({
+            "priority": 3, "count": stale_sent,
+            "text": f"{stale_sent} quotation{'s' if stale_sent != 1 else ''} sent with no follow-up recorded",
+            "link": url_for("enquiries", status="quotation_sent"),
+            "color": "warn",
+        })
+
+    # Priority 4: High-value enquiries with no follow-up date
+    hv = db.execute(
+        """SELECT COUNT(DISTINCT e.id) c FROM enquiries e
+           JOIN enquiry_items i ON i.enquiry_id = e.id
+           WHERE e.status NOT IN ('lost','confirmed','partially_confirmed')
+             AND (e.next_followup_date IS NULL OR e.next_followup_date = '')
+           GROUP BY e.id
+           HAVING SUM(i.rate * i.quantity) > ?""",
+        (high_value_threshold,),
+    ).fetchall()
+    hv_count = len(hv)
+    if hv_count:
+        actions.append({
+            "priority": 4, "count": hv_count,
+            "text": f"{hv_count} high-value enquir{'y needs' if hv_count == 1 else 'ies need'} attention",
+            "link": url_for("enquiries"),
+            "color": "warn",
+        })
+
+    # Priority 5: Upcoming dispatches (item_delivery_date within 7 days, not dispatched)
+    upcoming_cutoff = (today + timedelta(days=7)).isoformat()
+    upcoming_disp = db.execute(
+        "SELECT COUNT(*) c FROM enquiry_items WHERE confirmed = 1 AND dispatched = 0 "
+        "AND item_delivery_date IS NOT NULL AND item_delivery_date != '' "
+        "AND item_delivery_date <= ? AND item_delivery_date >= ?",
+        (upcoming_cutoff, today_s),
+    ).fetchone()["c"]
+    if upcoming_disp:
+        actions.append({
+            "priority": 5, "count": upcoming_disp,
+            "text": f"{upcoming_disp} dispatch{'es' if upcoming_disp != 1 else ''} due within 7 days",
+            "link": url_for("orders_page"),
+            "color": "accent",
+        })
+
+    # Priority 6: Legacy enquiries needing review
+    legacy = db.execute(
+        "SELECT COUNT(*) c FROM enquiries WHERE is_legacy = 1 "
+        "AND id NOT IN (SELECT enquiry_id FROM enquiry_reviews)"
+    ).fetchone()["c"]
+    if legacy:
+        actions.append({
+            "priority": 6, "count": legacy,
+            "text": f"{legacy} legacy enquir{'y needs' if legacy == 1 else 'ies need'} individual review",
+            "link": url_for("reconcile_enquiries"),
+            "color": "muted",
+        })
+
+    # Priority 7: Customer reactivation
+    cutoff_inactivity = (today - timedelta(days=inactivity_days)).isoformat()
+    # Customers with last confirmed order date > N days ago
+    inactive = db.execute(
+        """SELECT COUNT(DISTINCT c.id) c FROM customers c
+           WHERE c.is_active = 1
+             AND c.id IN (
+                 SELECT e.customer_id FROM enquiries e
+                 JOIN enquiry_items i ON i.enquiry_id = e.id
+                 WHERE i.confirmed = 1 AND e.customer_id IS NOT NULL
+             )
+             AND c.id NOT IN (
+                 SELECT e.customer_id FROM enquiries e
+                 JOIN enquiry_items i ON i.enquiry_id = e.id
+                 WHERE i.confirmed = 1 AND e.customer_id IS NOT NULL
+                   AND COALESCE(i.dispatched_date, i.confirmed_date, e.enquiry_date) > ?
+             )""",
+        (cutoff_inactivity,),
+    ).fetchone()["c"]
+    if inactive:
+        actions.append({
+            "priority": 7, "count": inactive,
+            "text": f"{inactive} customer{'s have' if inactive != 1 else ' has'} not ordered in {inactivity_days}+ days",
+            "link": url_for("masters_customers", inactivity="alert"),
+            "color": "warn",
+        })
+
+    return actions[:5]
+
+
+@app.route("/dashboard")
+@login_required
+def dashboard():
+    db = get_db()
+    settings = get_settings()
+    today = today_ist()
+    today_s = today.isoformat()
+
+    # Priority actions
+    priority_actions = _get_priority_actions(db, settings)
+
+    # Confirmed orders at a glance
+    confirmed_orders_count = db.execute(
+        "SELECT COUNT(DISTINCT e.id) c FROM enquiries e "
+        "JOIN enquiry_items i ON i.enquiry_id = e.id WHERE i.confirmed = 1"
+    ).fetchone()["c"]
+    confirmed_order_value = db.execute(
+        "SELECT COALESCE(SUM(i.rate * COALESCE(i.confirmed_qty, i.quantity)), 0) v "
+        "FROM enquiry_items i WHERE i.confirmed = 1"
+    ).fetchone()["v"] or 0
+
+    # Monthly target progress
+    monthly_target = _to_float(settings.get("monthly_target", "4166667"), 4166667)
+    month_start = today.replace(day=1).isoformat()
+    month_confirmed = db.execute(
+        """SELECT COALESCE(SUM(i.rate * COALESCE(i.confirmed_qty, i.quantity)), 0) v
+           FROM enquiry_items i
+           JOIN enquiries e ON e.id = i.enquiry_id
+           WHERE i.confirmed = 1 AND i.confirmed_date >= ?""",
+        (month_start,),
+    ).fetchone()["v"] or 0
+    target_pct = round(100 * month_confirmed / monthly_target, 1) if monthly_target > 0 else 0
+
+    # Follow-ups due today
+    followups_today = db.execute(
+        """SELECT e.id, e.customer_name, e.company_name, e.partner_name, e.status
+           FROM enquiries e
+           WHERE e.next_followup_date = ?
+             AND e.status NOT IN ('lost','confirmed','partially_confirmed')
+           ORDER BY e.customer_name LIMIT 5""",
+        (today_s,),
+    ).fetchall()
+    followups_today_total = db.execute(
+        "SELECT COUNT(*) c FROM enquiries WHERE next_followup_date = ? "
+        "AND status NOT IN ('lost','confirmed','partially_confirmed')",
+        (today_s,),
+    ).fetchone()["c"]
+
+    # Recent confirmed orders (last 5)
+    recent_confirmed = db.execute(
+        """SELECT DISTINCT e.id, e.customer_name, e.company_name, e.enquiry_date, e.status,
+                  COALESCE(SUM(i.rate * COALESCE(i.confirmed_qty, i.quantity)), 0) as order_value
+           FROM enquiries e
+           JOIN enquiry_items i ON i.enquiry_id = e.id
+           WHERE i.confirmed = 1 AND e.status IN ('confirmed','partially_confirmed')
+           GROUP BY e.id
+           ORDER BY MAX(i.confirmed_date) DESC LIMIT 5"""
+    ).fetchall()
+
+    return render_template(
+        "dashboard.html",
+        priority_actions=priority_actions,
+        confirmed_orders_count=confirmed_orders_count,
+        confirmed_order_value=round(confirmed_order_value, 2),
+        monthly_target=monthly_target,
+        month_confirmed=round(month_confirmed, 2),
+        target_pct=min(target_pct, 100),
+        target_pct_raw=target_pct,
+        followups_today=followups_today,
+        followups_today_total=followups_today_total,
+        recent_confirmed=recent_confirmed,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Sales & Growth
+# ---------------------------------------------------------------------------
+
+@app.route("/sales")
+@login_required
+def sales_page():
+    db = get_db()
+    settings = get_settings()
+    today = today_ist()
+    v2_live_date = settings.get("v2_live_date", "")
+
+    # Filters
+    date_from = request.args.get("date_from", "").strip() or today.replace(day=1).isoformat()
+    date_to = request.args.get("date_to", "").strip() or today.isoformat()
+    partner = request.args.get("partner", "").strip()
+    sp_id = request.args.get("salesperson_id", "").strip()
+
+    base_conditions = ["e.enquiry_date BETWEEN ? AND ?"]
+    base_params = [date_from, date_to]
+    if partner:
+        base_conditions.append("e.partner_name = ?")
+        base_params.append(partner)
+    if sp_id:
+        try:
+            base_conditions.append("e.salesperson_id = ?")
+            base_params.append(int(sp_id))
+        except (ValueError, TypeError):
+            pass
+    where = "WHERE " + " AND ".join(base_conditions) if base_conditions else ""
+
+    # Pipeline summary
+    qualified_count = db.execute(
+        f"SELECT COUNT(*) c FROM enquiries e {where}", base_params
+    ).fetchone()["c"]
+
+    quoted_value = db.execute(
+        f"""SELECT COALESCE(SUM(i.rate * i.quantity), 0) v FROM enquiries e
+            JOIN enquiry_items i ON i.enquiry_id = e.id {where}
+            AND e.status IN ('qualified','quotation_sent','follow_up','partially_confirmed')""",
+        base_params,
+    ).fetchone()["v"] or 0
+
+    active_pipeline = db.execute(
+        f"""SELECT COALESCE(SUM(i.rate * i.quantity), 0) v FROM enquiries e
+            JOIN enquiry_items i ON i.enquiry_id = e.id {where}
+            AND e.status NOT IN ('lost','postponed')""",
+        base_params,
+    ).fetchone()["v"] or 0
+
+    confirmed_count = db.execute(
+        f"""SELECT COUNT(DISTINCT e.id) c FROM enquiries e
+            JOIN enquiry_items i ON i.enquiry_id = e.id {where}
+            AND i.confirmed = 1""",
+        base_params,
+    ).fetchone()["c"]
+
+    confirmed_value = db.execute(
+        f"""SELECT COALESCE(SUM(i.rate * COALESCE(i.confirmed_qty, i.quantity)), 0) v
+            FROM enquiries e JOIN enquiry_items i ON i.enquiry_id = e.id
+            {where} AND i.confirmed = 1""",
+        base_params,
+    ).fetchone()["v"] or 0
+
+    partial_count = db.execute(
+        f"SELECT COUNT(*) c FROM enquiries e {where} AND e.status = 'partially_confirmed'",
+        base_params,
+    ).fetchone()["c"]
+
+    # Lost enquiries by reason
+    lost_by_reason = db.execute(
+        f"""SELECT COALESCE(lr.name, 'Unmapped') as reason_name, COUNT(*) c
+            FROM enquiries e LEFT JOIN lost_reasons lr ON lr.id = e.lost_reason_id
+            {where} AND e.status = 'lost'
+            GROUP BY reason_name ORDER BY c DESC""",
+        base_params,
+    ).fetchall()
+
+    # Follow-up performance
+    avg_days_to_followup = db.execute(
+        f"""SELECT AVG(JULIANDAY(ef.followup_date) - JULIANDAY(e.enquiry_date)) avg_days
+            FROM enquiry_followups ef
+            JOIN enquiries e ON e.id = ef.enquiry_id
+            {where}
+            AND ef.id = (SELECT MIN(id) FROM enquiry_followups WHERE enquiry_id = e.id)""",
+        base_params,
+    ).fetchone()["avg_days"]
+
+    no_followup_count = db.execute(
+        f"""SELECT COUNT(*) c FROM enquiries e {where}
+            AND e.status NOT IN ('lost','confirmed','partially_confirmed')
+            AND e.id NOT IN (SELECT enquiry_id FROM enquiry_followups)""",
+        base_params,
+    ).fetchone()["c"]
+
+    overdue_fu = db.execute(
+        f"""SELECT COUNT(*) c FROM enquiries e {where}
+            AND e.next_followup_date < ? AND e.next_followup_date IS NOT NULL AND e.next_followup_date != ''
+            AND e.status IN ('quotation_sent','follow_up')""",
+        base_params + [today.isoformat()],
+    ).fetchone()["c"]
+
+    # Product performance
+    product_perf = db.execute(
+        f"""SELECT COALESCE(pc.name, 'Unmapped') as cat_name,
+                   COUNT(DISTINCT e.id) as enquiry_count,
+                   COALESCE(SUM(i.rate * i.quantity), 0) as quoted_val,
+                   COALESCE(SUM(CASE WHEN i.confirmed=1 THEN i.rate * COALESCE(i.confirmed_qty, i.quantity) ELSE 0 END), 0) as confirmed_val
+            FROM enquiries e
+            JOIN enquiry_items i ON i.enquiry_id = e.id
+            LEFT JOIN product_categories pc ON pc.id = i.product_category_id
+            {where}
+            AND (pc.name IS NULL OR (LOWER(pc.name) NOT LIKE '%freight%' AND LOWER(pc.name) NOT LIKE '%transport%'))
+            GROUP BY cat_name ORDER BY confirmed_val DESC""",
+        base_params,
+    ).fetchall()
+
+    # Industry performance
+    industry_perf = db.execute(
+        f"""SELECT COALESCE(ind.name, 'Unmapped') as ind_name,
+                   COUNT(DISTINCT e.id) as enquiry_count,
+                   COALESCE(SUM(CASE WHEN i.confirmed=1 THEN i.rate * COALESCE(i.confirmed_qty, i.quantity) ELSE 0 END), 0) as confirmed_val
+            FROM enquiries e
+            LEFT JOIN customers c ON c.id = e.customer_id
+            LEFT JOIN industries ind ON ind.id = c.industry_id
+            LEFT JOIN enquiry_items i ON i.enquiry_id = e.id
+            {where}
+            GROUP BY ind_name ORDER BY confirmed_val DESC""",
+        base_params,
+    ).fetchall()
+
+    # Source performance
+    source_perf = db.execute(
+        f"""SELECT COALESCE(es.name, 'Unmapped') as src_name,
+                   COUNT(DISTINCT e.id) as enquiry_count,
+                   COALESCE(SUM(CASE WHEN i.confirmed=1 THEN i.rate * COALESCE(i.confirmed_qty, i.quantity) ELSE 0 END), 0) as confirmed_val
+            FROM enquiries e
+            LEFT JOIN enquiry_sources es ON es.id = e.enquiry_source_id
+            LEFT JOIN enquiry_items i ON i.enquiry_id = e.id
+            {where}
+            GROUP BY src_name ORDER BY confirmed_val DESC""",
+        base_params,
+    ).fetchall()
+
+    # Partner activity
+    partner_activity = db.execute(
+        f"""SELECT e.partner_name, COUNT(DISTINCT e.id) as enquiry_count,
+                   COALESCE(SUM(CASE WHEN i.confirmed=1 THEN i.rate * COALESCE(i.confirmed_qty, i.quantity) ELSE 0 END), 0) as confirmed_val
+            FROM enquiries e
+            LEFT JOIN enquiry_items i ON i.enquiry_id = e.id
+            {where}
+            GROUP BY e.partner_name ORDER BY confirmed_val DESC""",
+        base_params,
+    ).fetchall()
+
+    # Salesperson performance
+    salespeople = db.execute("SELECT * FROM salespersons WHERE is_active=1 ORDER BY name").fetchall()
+    # Determine current quarter
+    current_quarter = (today.month - 1) // 3 + 1
+    quarter_start = date(today.year, (current_quarter - 1) * 3 + 1, 1)
+    if current_quarter == 4:
+        quarter_end = date(today.year, 12, 31)
+    else:
+        quarter_end = date(today.year, current_quarter * 3 + 1, 1) - timedelta(days=1)
+
+    sp_performance = []
+    for sp in salespeople:
+        # Get target for this quarter
+        target_row = db.execute(
+            "SELECT target_amount FROM salesperson_quarterly_targets WHERE salesperson_id=? AND year=? AND quarter=?",
+            (sp["id"], today.year, current_quarter),
+        ).fetchone()
+        target = target_row["target_amount"] if target_row else (sp["quarterly_target"] or 5000000)
+
+        sp_enquiry_count = db.execute(
+            "SELECT COUNT(*) c FROM enquiries WHERE salesperson_id=? AND status != 'lost' "
+            "AND enquiry_date BETWEEN ? AND ?",
+            (sp["id"], quarter_start.isoformat(), quarter_end.isoformat()),
+        ).fetchone()["c"]
+
+        sp_confirmed = db.execute(
+            """SELECT COALESCE(SUM(i.rate * COALESCE(i.confirmed_qty, i.quantity)), 0) v
+               FROM enquiries e JOIN enquiry_items i ON i.enquiry_id = e.id
+               WHERE e.salesperson_id = ? AND i.confirmed = 1
+                 AND i.confirmed_date >= ? AND i.confirmed_date <= ?""",
+            (sp["id"], quarter_start.isoformat(), quarter_end.isoformat()),
+        ).fetchone()["v"] or 0
+
+        new_customers = db.execute(
+            """SELECT COUNT(DISTINCT c.id) c FROM customers c
+               JOIN enquiries e ON e.customer_id = c.id
+               WHERE e.salesperson_id = ? AND c.created_at >= ?""",
+            (sp["id"], quarter_start.isoformat()),
+        ).fetchone()["c"]
+
+        achievement_pct = round(100 * sp_confirmed / target, 1) if target > 0 else 0
+
+        sp_performance.append({
+            "name": sp["name"],
+            "id": sp["id"],
+            "enquiry_count": sp_enquiry_count,
+            "confirmed_value": round(sp_confirmed, 2),
+            "target": target,
+            "achievement_pct": achievement_pct,
+            "remaining": max(0, round(target - sp_confirmed, 2)),
+            "new_customers": new_customers,
+        })
+
+    # Customer concentration — top 5
+    top_customers = db.execute(
+        f"""SELECT COALESCE(c.company_name, e.customer_name) as cust_name,
+                   COALESCE(SUM(i.rate * COALESCE(i.confirmed_qty, i.quantity)), 0) as val
+            FROM enquiries e
+            JOIN enquiry_items i ON i.enquiry_id = e.id
+            LEFT JOIN customers c ON c.id = e.customer_id
+            {where} AND i.confirmed = 1
+            GROUP BY cust_name ORDER BY val DESC LIMIT 5""",
+        base_params,
+    ).fetchall()
+    total_confirmed_for_share = confirmed_value if confirmed_value else 1
+
+    # Dropdown data
+    all_partners = db.execute(
+        "SELECT DISTINCT partner_name FROM enquiries WHERE partner_name IS NOT NULL ORDER BY partner_name"
+    ).fetchall()
+    all_salespeople = db.execute("SELECT * FROM salespersons WHERE is_active=1 ORDER BY name").fetchall()
+
+    return render_template(
+        "sales.html",
+        date_from=date_from, date_to=date_to, partner_filter=partner, sp_filter=sp_id,
+        v2_live_date=v2_live_date,
+        qualified_count=qualified_count, quoted_value=round(quoted_value, 2),
+        active_pipeline=round(active_pipeline, 2),
+        confirmed_count=confirmed_count, confirmed_value=round(confirmed_value, 2),
+        partial_count=partial_count,
+        lost_by_reason=lost_by_reason,
+        avg_days_to_followup=round(avg_days_to_followup, 1) if avg_days_to_followup else None,
+        no_followup_count=no_followup_count, overdue_fu=overdue_fu,
+        product_perf=product_perf, industry_perf=industry_perf,
+        source_perf=source_perf, partner_activity=partner_activity,
+        sp_performance=sp_performance,
+        current_quarter=current_quarter, quarter_year=today.year,
+        top_customers=top_customers, total_confirmed_for_share=total_confirmed_for_share,
+        all_partners=all_partners, all_salespeople=all_salespeople,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Growth Calculator
+# ---------------------------------------------------------------------------
+
+@app.route("/sales/growth-calculator")
+@login_required
+def growth_calculator():
+    return render_template("growth_calculator.html")
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Weekly Review
+# ---------------------------------------------------------------------------
+
+@app.route("/sales/weekly-review")
+@login_required
+def weekly_review():
+    db = get_db()
+    settings = get_settings()
+    today = today_ist()
+    # Find last Monday
+    days_since_monday = today.weekday()
+    monday = today - timedelta(days=days_since_monday)
+    sunday = monday + timedelta(days=6)
+    monday_s = monday.isoformat()
+    sunday_s = sunday.isoformat()
+
+    new_enquiries = db.execute(
+        "SELECT * FROM enquiries WHERE enquiry_date >= ? AND enquiry_date <= ? ORDER BY enquiry_date",
+        (monday_s, sunday_s),
+    ).fetchall()
+
+    confirmed_this_week = db.execute(
+        """SELECT DISTINCT e.id, e.customer_name, e.company_name,
+                  COALESCE(SUM(i.rate * COALESCE(i.confirmed_qty, i.quantity)), 0) as val
+           FROM enquiries e JOIN enquiry_items i ON i.enquiry_id = e.id
+           WHERE i.confirmed = 1 AND i.confirmed_date >= ? AND i.confirmed_date <= ?
+           GROUP BY e.id""",
+        (monday_s, sunday_s),
+    ).fetchall()
+    confirmed_value = sum(row["val"] for row in confirmed_this_week)
+
+    followups_completed = db.execute(
+        "SELECT COUNT(*) c FROM enquiry_followups WHERE followup_date >= ? AND followup_date <= ?",
+        (monday_s, sunday_s),
+    ).fetchone()["c"]
+
+    lost_this_week = db.execute(
+        """SELECT e.*, lr.name as reason_name FROM enquiries e
+           LEFT JOIN lost_reasons lr ON lr.id = e.lost_reason_id
+           WHERE e.status = 'lost' AND e.updated_at >= ?
+           ORDER BY e.updated_at DESC""",
+        (monday_s,),
+    ).fetchall()
+
+    # Upcoming dispatches next 7 days
+    next_sunday = (today + timedelta(days=7)).isoformat()
+    upcoming_dispatches = db.execute(
+        """SELECT i.*, e.customer_name, e.company_name FROM enquiry_items i
+           JOIN enquiries e ON e.id = i.enquiry_id
+           WHERE i.confirmed = 1 AND i.dispatched = 0
+             AND i.item_delivery_date IS NOT NULL AND i.item_delivery_date != ''
+             AND i.item_delivery_date >= ? AND i.item_delivery_date <= ?
+           ORDER BY i.item_delivery_date""",
+        (today.isoformat(), next_sunday),
+    ).fetchall()
+
+    priority_actions = _get_priority_actions(db, settings)
+
+    return render_template(
+        "weekly_review.html",
+        monday=monday, sunday=sunday,
+        new_enquiries=new_enquiries,
+        confirmed_this_week=confirmed_this_week,
+        confirmed_value=round(confirmed_value, 2),
+        followups_completed=followups_completed,
+        lost_this_week=lost_this_week,
+        upcoming_dispatches=upcoming_dispatches,
+        priority_actions=priority_actions[:5],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Extended Customer Intelligence
+# ---------------------------------------------------------------------------
+
+@app.route("/masters/customers")
+@login_required
+def masters_customers():
+    db = get_db()
+    q = request.args.get("q", "").strip()
+    inactivity_filter = request.args.get("inactivity", "").strip()
+    settings = get_settings()
+    warn_days = int(_to_float(settings.get("customer_inactivity_days_warn", "60"), 60))
+    alert_days = int(_to_float(settings.get("customer_inactivity_days_alert", "90"), 90))
+    today_s = today_ist().isoformat()
+
+    query = """
+        SELECT c.*, i.name as industry_name,
+               COUNT(DISTINCT e.id) as enquiry_count,
+               COUNT(DISTINCT CASE WHEN ei.confirmed=1 THEN ei.id END) as confirmed_item_count,
+               MAX(CASE WHEN ei.confirmed=1 THEN COALESCE(ei.dispatched_date, ei.confirmed_date, e.enquiry_date) END) as last_order_date
+        FROM customers c
+        LEFT JOIN industries i ON i.id = c.industry_id
+        LEFT JOIN enquiries e ON e.customer_id = c.id
+        LEFT JOIN enquiry_items ei ON ei.enquiry_id = e.id
+    """
+    conditions = []
+    params = []
+    if q:
+        conditions.append("(c.company_name LIKE ? OR c.contact_person LIKE ?)")
+        params += [f"%{q}%", f"%{q}%"]
+    if conditions:
+        query += " WHERE " + " AND ".join(conditions)
+    query += " GROUP BY c.id ORDER BY c.company_name"
+    customers = db.execute(query, params).fetchall()
+
+    # Enrich with inactivity info and filter
+    enriched = []
+    for c in customers:
+        last_order = c["last_order_date"]
+        inactivity_badge = None
+        if last_order:
+            try:
+                last_d = date.fromisoformat(str(last_order)[:10])
+                days_since = (today_ist() - last_d).days
+                if days_since >= alert_days:
+                    inactivity_badge = "alert"
+                elif days_since >= warn_days:
+                    inactivity_badge = "warn"
+            except ValueError:
+                pass
+        # Apply inactivity filter
+        if inactivity_filter == "alert" and inactivity_badge != "alert":
+            continue
+        if inactivity_filter == "warn" and inactivity_badge not in ("warn", "alert"):
+            continue
+        if inactivity_filter == "active" and inactivity_badge is not None:
+            continue
+
+        # Check for pending merge suggestions
+        has_pending_merge = db.execute(
+            "SELECT id FROM customer_merge_suggestions WHERE status='pending' AND (customer_a_id=? OR customer_b_id=?)",
+            (c["id"], c["id"]),
+        ).fetchone() is not None
+
+        enriched.append({
+            "customer": c,
+            "inactivity_badge": inactivity_badge,
+            "has_pending_merge": has_pending_merge,
+        })
+
+    industries = db.execute("SELECT * FROM industries WHERE is_active=1 ORDER BY name").fetchall()
+    return render_template("masters_customers.html", customers=enriched, industries=industries, q=q,
+                           inactivity_filter=inactivity_filter, warn_days=warn_days, alert_days=alert_days)
+
+
+@app.route("/masters/customers/<int:cid>")
+@login_required
+def masters_customer_profile(cid):
+    db = get_db()
+    settings = get_settings()
+    alert_days = int(_to_float(settings.get("customer_inactivity_days_alert", "90"), 90))
+
+    customer = db.execute(
+        "SELECT c.*, i.name as industry_name FROM customers c LEFT JOIN industries i ON i.id=c.industry_id WHERE c.id=?",
+        (cid,)
+    ).fetchone()
+    if not customer:
+        flash("Customer not found.", "error")
+        return redirect(url_for("masters_customers"))
+    aliases = db.execute("SELECT * FROM customer_aliases WHERE customer_id=?", (cid,)).fetchall()
+    enquiries_list = db.execute("SELECT * FROM enquiries WHERE customer_id=? ORDER BY enquiry_date DESC", (cid,)).fetchall()
+    enquiry_ids = [e["id"] for e in enquiries_list]
+    confirmed_items = []
+    confirmed_value = 0.0
+    if enquiry_ids:
+        placeholders = ",".join("?" * len(enquiry_ids))
+        confirmed_items = db.execute(
+            f"SELECT ei.*, e.enquiry_date FROM enquiry_items ei JOIN enquiries e ON e.id=ei.enquiry_id "
+            f"WHERE ei.confirmed=1 AND ei.enquiry_id IN ({placeholders})",
+            enquiry_ids,
+        ).fetchall()
+        confirmed_value = sum(
+            _to_float(i["rate"]) * _to_float(i["confirmed_qty"] if i["confirmed_qty"] else i["quantity"], 1.0)
+            for i in confirmed_items
+        )
+
+    # Last enquiry date
+    last_enquiry = db.execute(
+        "SELECT MAX(enquiry_date) d FROM enquiries WHERE customer_id=?", (cid,)
+    ).fetchone()["d"]
+
+    # Last confirmed order date
+    last_order = None
+    if enquiry_ids:
+        last_order = db.execute(
+            f"SELECT MAX(COALESCE(ei.dispatched_date, ei.confirmed_date, e.enquiry_date)) d "
+            f"FROM enquiry_items ei JOIN enquiries e ON e.id=ei.enquiry_id "
+            f"WHERE ei.confirmed=1 AND ei.enquiry_id IN ({placeholders})",
+            enquiry_ids,
+        ).fetchone()["d"]
+
+    # Products purchased
+    products_purchased = []
+    if enquiry_ids:
+        products_purchased = db.execute(
+            f"SELECT DISTINCT COALESCE(pc.name, ei.product_category) as pname "
+            f"FROM enquiry_items ei LEFT JOIN product_categories pc ON pc.id=ei.product_category_id "
+            f"WHERE ei.confirmed=1 AND ei.enquiry_id IN ({placeholders}) AND COALESCE(pc.name, ei.product_category) IS NOT NULL",
+            enquiry_ids,
+        ).fetchall()
+
+    # Repeat business indicator
+    repeat_count = 0
+    if enquiry_ids:
+        repeat_count = db.execute(
+            f"SELECT COUNT(DISTINCT ei.enquiry_id) c FROM enquiry_items ei "
+            f"WHERE ei.confirmed=1 AND ei.enquiry_id IN ({placeholders})",
+            enquiry_ids,
+        ).fetchone()["c"]
+
+    # Reactivation flag
+    reactivation = False
+    if last_order:
+        try:
+            last_d = date.fromisoformat(str(last_order)[:10])
+            if (today_ist() - last_d).days > alert_days:
+                reactivation = True
+        except ValueError:
+            pass
+
+    industries = db.execute("SELECT * FROM industries WHERE is_active=1 ORDER BY name").fetchall()
+    return render_template(
+        "masters_customer_profile.html",
+        customer=customer, aliases=aliases, enquiries=enquiries_list,
+        confirmed_items=confirmed_items, confirmed_value=confirmed_value,
+        industries=industries,
+        last_enquiry=last_enquiry, last_order=last_order,
+        products_purchased=products_purchased, repeat_count=repeat_count,
+        reactivation=reactivation,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Feedback
+# ---------------------------------------------------------------------------
+
+FEEDBACK_UPLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "feedback_uploads")
+FEEDBACK_MAX_FILE_SIZE = 5 * 1024 * 1024  # 5 MB
+FEEDBACK_MAX_ATTACHMENTS = 3
+FEEDBACK_ALLOWED_MAGIC = {
+    b'\x89PNG': 'png',
+    b'\xff\xd8\xff': 'jpg',
+}
+
+def _validate_image_bytes(data):
+    """Check first bytes for PNG/JPEG/WebP magic numbers. Returns extension or None."""
+    if data[:4] == b'\x89PNG':
+        return '.png'
+    if data[:3] == b'\xff\xd8\xff':
+        return '.jpg'
+    if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return '.webp'
+    return None
+
+
+def _strip_exif(data, ext):
+    """Strip EXIF metadata if Pillow is available. Returns modified data."""
+    try:
+        from PIL import Image
+        buf = io.BytesIO(data)
+        img = Image.open(buf)
+        clean = io.BytesIO()
+        fmt = {'png': 'PNG', 'jpg': 'JPEG', 'webp': 'WEBP'}.get(ext.lstrip('.'), 'PNG')
+        img.save(clean, format=fmt)
+        return clean.getvalue()
+    except ImportError:
+        return data
+    except Exception:
+        return data
+
+
+@app.route("/feedback")
+@login_required
+def feedback_list():
+    db = get_db()
+    user = get_current_user()
+    if user["is_admin"]:
+        items = db.execute(
+            "SELECT f.*, u.name as user_name FROM feedback f JOIN users u ON u.id=f.submitted_by ORDER BY f.created_at DESC"
+        ).fetchall()
+    else:
+        items = db.execute(
+            "SELECT f.*, u.name as user_name FROM feedback f JOIN users u ON u.id=f.submitted_by WHERE f.submitted_by=? ORDER BY f.created_at DESC",
+            (user["id"],),
+        ).fetchall()
+    return render_template("feedback_list.html", items=items)
+
+
+@app.route("/feedback/submit", methods=["POST"])
+@login_required
+def feedback_submit():
+    user = get_current_user()
+    db = get_db()
+    feedback_type = request.form.get("feedback_type", "").strip()
+    description = request.form.get("description", "").strip()
+    page_url = request.form.get("page_url", "").strip() or None
+    record_ref = request.form.get("record_ref", "").strip() or None
+
+    if feedback_type not in ('not_working', 'confusing', 'info_needed', 'feature_suggestion'):
+        flash("Invalid feedback type.", "error")
+        return redirect(url_for("feedback_list"))
+    if not description:
+        flash("Description is required.", "error")
+        return redirect(url_for("feedback_list"))
+
+    ts = now_str()
+    cur = db.execute(
+        "INSERT INTO feedback (submitted_by, feedback_type, description, page_url, record_ref, status, created_at) VALUES (?,?,?,?,?,'new',?)",
+        (user["id"], feedback_type, description, page_url, record_ref, ts),
+    )
+    fid = cur.lastrowid
+
+    # Handle attachments
+    files = request.files.getlist("attachments")
+    os.makedirs(FEEDBACK_UPLOAD_DIR, exist_ok=True)
+    attachment_count = 0
+    for f in files:
+        if not f or not f.filename:
+            continue
+        if attachment_count >= FEEDBACK_MAX_ATTACHMENTS:
+            flash(f"Maximum {FEEDBACK_MAX_ATTACHMENTS} attachments allowed. Extra files skipped.", "error")
+            break
+        data = f.read()
+        if len(data) > FEEDBACK_MAX_FILE_SIZE:
+            flash(f"File '{f.filename}' exceeds 5 MB limit. Skipped.", "error")
+            continue
+        ext = _validate_image_bytes(data)
+        if ext is None:
+            flash(f"File '{f.filename}' is not a valid PNG, JPEG, or WebP image. Skipped.", "error")
+            continue
+        # Strip EXIF
+        data = _strip_exif(data, ext)
+        # Safe filename
+        orig_name = os.path.basename(f.filename)  # strip path components
+        filename = uuid.uuid4().hex + ext
+        filepath = os.path.join(FEEDBACK_UPLOAD_DIR, filename)
+        with open(filepath, "wb") as fh:
+            fh.write(data)
+        db.execute(
+            "INSERT INTO feedback_attachments (feedback_id, filename, original_filename, file_size, created_at) VALUES (?,?,?,?,?)",
+            (fid, filename, orig_name, len(data), ts),
+        )
+        attachment_count += 1
+
+    db.commit()
+    log_audit("feedback_submit", "feedback", fid,
+              new_values={"type": feedback_type, "description": description[:100]})
+    flash("Feedback submitted. Thank you!", "success")
+    return redirect(url_for("feedback_list"))
+
+
+@app.route("/feedback/<int:fid>")
+@login_required
+def feedback_detail(fid):
+    db = get_db()
+    user = get_current_user()
+    fb = db.execute(
+        "SELECT f.*, u.name as user_name FROM feedback f JOIN users u ON u.id=f.submitted_by WHERE f.id=?",
+        (fid,),
+    ).fetchone()
+    if not fb:
+        flash("Feedback not found.", "error")
+        return redirect(url_for("feedback_list"))
+    if not user["is_admin"] and fb["submitted_by"] != user["id"]:
+        flash("Access denied.", "error")
+        return redirect(url_for("feedback_list"))
+    attachments = db.execute(
+        "SELECT * FROM feedback_attachments WHERE feedback_id=?", (fid,)
+    ).fetchall()
+    history = db.execute(
+        "SELECT fsh.*, u.name as user_name FROM feedback_status_history fsh JOIN users u ON u.id=fsh.changed_by WHERE fsh.feedback_id=? ORDER BY fsh.changed_at DESC",
+        (fid,),
+    ).fetchall()
+    return render_template("feedback_detail.html", fb=fb, attachments=attachments, history=history)
+
+
+@app.route("/feedback/<int:fid>/status", methods=["POST"])
+@login_required
+@admin_required
+def feedback_status_update(fid):
+    db = get_db()
+    user = get_current_user()
+    fb = db.execute("SELECT * FROM feedback WHERE id=?", (fid,)).fetchone()
+    if not fb:
+        flash("Feedback not found.", "error")
+        return redirect(url_for("feedback_list"))
+    new_status = request.form.get("status", "").strip()
+    valid = ('new', 'under_review', 'planned', 'resolved', 'not_required')
+    if new_status not in valid:
+        flash("Invalid status.", "error")
+        return redirect(url_for("feedback_detail", fid=fid))
+    notes = request.form.get("notes", "").strip() or None
+    old_status = fb["status"]
+    ts = now_str()
+    db.execute("UPDATE feedback SET status=?, resolved_at=?, resolution_notes=? WHERE id=?",
+               (new_status, ts if new_status in ('resolved', 'not_required') else fb["resolved_at"],
+                notes if notes else fb["resolution_notes"], fid))
+    db.execute(
+        "INSERT INTO feedback_status_history (feedback_id, changed_by, old_status, new_status, notes, changed_at) VALUES (?,?,?,?,?,?)",
+        (fid, user["id"], old_status, new_status, notes, ts),
+    )
+    db.commit()
+    log_audit("feedback_status_update", "feedback", fid,
+              old_values={"status": old_status}, new_values={"status": new_status})
+    flash(f"Feedback status updated to {new_status}.", "success")
+    return redirect(url_for("feedback_detail", fid=fid))
+
+
+@app.route("/feedback/<int:fid>/attachment/<int:aid>")
+@login_required
+def feedback_attachment(fid, aid):
+    db = get_db()
+    user = get_current_user()
+    fb = db.execute("SELECT * FROM feedback WHERE id=?", (fid,)).fetchone()
+    if not fb:
+        abort(404)
+    if not user["is_admin"] and fb["submitted_by"] != user["id"]:
+        abort(403)
+    att = db.execute(
+        "SELECT * FROM feedback_attachments WHERE id=? AND feedback_id=?", (aid, fid)
+    ).fetchone()
+    if not att:
+        abort(404)
+    filepath = os.path.join(FEEDBACK_UPLOAD_DIR, att["filename"])
+    if not os.path.isfile(filepath):
+        abort(404)
+    return send_file(filepath, download_name=att["original_filename"])
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Updated Settings (add Dashboard & Reporting section)
+# ---------------------------------------------------------------------------
+
+@app.route("/settings", methods=["GET", "POST"])
+@login_required
+@admin_required
+def settings_page():
+    db = get_db()
+    # Build the full set of keys the settings form should handle
+    all_settings_keys = list(DEFAULT_SETTINGS.keys())
+
+    if request.method == "POST":
+        try:
+            pct = float(request.form.get("advance_percent", "").strip())
+            days = int(request.form.get("balance_days", "").strip())
+            if not 0 <= pct <= 100 or days < 0:
+                raise ValueError
+        except ValueError:
+            flash("Advance must be a number from 0 to 100 and balance days a whole number. Nothing was saved.", "error")
+            return redirect(url_for("settings_page"))
+        old_settings = get_settings()
+        new_settings = {}
+        for key in all_settings_keys:
+            value = request.form.get(key, "").strip()
+            new_settings[key] = value
+            db.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+        db.commit()
+        log_audit("settings_update", "settings", None,
+                  old_values=old_settings, new_values=new_settings)
+        flash("Settings updated.", "success")
+        return redirect(url_for("settings_page"))
+    return render_template("settings.html", settings=get_settings())
 
 
 # ---------------------------------------------------------------------------

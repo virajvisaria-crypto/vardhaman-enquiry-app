@@ -86,6 +86,10 @@
   {% endif %}
 </form>
 
+{% if not archive and total_count is defined %}
+<p class="muted small">Showing page {{ page }} of {{ total_pages }} ({{ total_count }} total)</p>
+{% endif %}
+
 {% if enquiries %}
 <div class="table-wrap">
   <table class="data-table">
@@ -116,13 +120,28 @@
         <td><span class="status-badge status-{{ e.status or 'qualified' }}">{{ e.status or 'qualified' }}</span></td>
         <td class="cell-date">{{ e.next_followup_date|fdate if e.next_followup_date else '-' }}</td>
         <td class="nowrap">
-          <a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="link-quiet">View</a>
+          <a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="btn btn-small">View</a>
+          <a href="{{ url_for('enquiry_quote', eid=e.id) }}" class="btn btn-small" title="Generate Quote">Quote</a>
         </td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
+
+{# Pagination #}
+{% if not archive and total_pages is defined and total_pages > 1 %}
+<div class="pagination">
+  {% if page > 1 %}
+  <a href="?page={{ page - 1 }}&q={{ q }}&product={{ product_filter }}&delivery_from={{ delivery_from }}&delivery_to={{ delivery_to }}&sort={{ sort }}&dir={{ sort_dir }}&status={{ status_filter }}&partner={{ partner_filter }}&salesperson_id={{ salesperson_id }}&followup_due={{ followup_due }}&source={{ source_filter }}" class="btn btn-small">Prev</a>
+  {% endif %}
+  <span class="pagination-info">Page {{ page }} of {{ total_pages }}</span>
+  {% if page < total_pages %}
+  <a href="?page={{ page + 1 }}&q={{ q }}&product={{ product_filter }}&delivery_from={{ delivery_from }}&delivery_to={{ delivery_to }}&sort={{ sort }}&dir={{ sort_dir }}&status={{ status_filter }}&partner={{ partner_filter }}&salesperson_id={{ salesperson_id }}&followup_due={{ followup_due }}&source={{ source_filter }}" class="btn btn-small">Next</a>
+  {% endif %}
+</div>
+{% endif %}
+
 {% else %}
 <p class="empty-state">{{ 'Nothing in the archive.' if archive else 'No enquiries match these filters.' }}</p>
 {% endif %}
