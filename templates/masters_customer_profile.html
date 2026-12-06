@@ -55,12 +55,31 @@
 
   <div class="panel-side">
     <section>
-      <h2>Summary</h2>
+      <h2>Intelligence</h2>
       <p>Industry: {{ customer.industry_name or '-' }}</p>
       <p>Status: {% if customer.is_active %}<span class="badge badge-success">Active</span>{% else %}<span class="badge badge-muted">Inactive</span>{% endif %}</p>
       <p>Linked Enquiries: {{ enquiries|length }}</p>
       <p>Confirmed Lines: {{ confirmed_items|length }}</p>
       <p>Total Confirmed Value: Rs. {{ confirmed_value|inr }}</p>
+      <p>Last Enquiry: {{ last_enquiry|fdate if last_enquiry else '-' }}</p>
+      <p>Last Order: {{ last_order[:10]|fdate if last_order else '-' }}</p>
+      {% if products_purchased %}
+      <p>Products Purchased:
+        {% for p in products_purchased %}
+        <span class="tag" style="background:var(--accent-tint);color:var(--accent)">{{ p.pname }}</span>
+        {% endfor %}
+      </p>
+      {% endif %}
+      <p>Repeat Business:
+        {% if repeat_count > 1 %}
+        <span class="tag" style="background:var(--ok-tint);color:var(--ok)">Yes ({{ repeat_count }} orders)</span>
+        {% else %}
+        <span class="tag" style="background:#f1f3f5;color:var(--muted)">No</span>
+        {% endif %}
+      </p>
+      {% if reactivation %}
+      <p><span class="tag" style="background:var(--danger-tint);color:var(--danger)">Needs Reactivation</span></p>
+      {% endif %}
     </section>
   </div>
 </div>

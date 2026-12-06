@@ -60,6 +60,29 @@
     </label>
   </div>
 
+  <h2>Dashboard & Reporting</h2>
+  <div class="form-row">
+    <label>Monthly revenue target (Rs.)
+      <input type="number" step="1" min="0" name="monthly_target" value="{{ settings.monthly_target }}">
+      <span class="muted small">Shown on dashboard progress bar</span>
+    </label>
+    <label>V2 live date
+      <input type="date" name="v2_live_date" value="{{ settings.v2_live_date }}">
+      <span class="muted small">Sales page shows a note about data before this date</span>
+    </label>
+  </div>
+  <div class="form-row">
+    <label>High-value enquiry threshold (Rs.)
+      <input type="number" step="1" min="0" name="high_value_enquiry_threshold" value="{{ settings.high_value_enquiry_threshold }}">
+    </label>
+    <label>Customer inactivity warning (days)
+      <input type="number" step="1" min="1" name="customer_inactivity_days_warn" value="{{ settings.customer_inactivity_days_warn }}">
+    </label>
+    <label>Customer inactivity alert (days)
+      <input type="number" step="1" min="1" name="customer_inactivity_days_alert" value="{{ settings.customer_inactivity_days_alert }}">
+    </label>
+  </div>
+
   <button type="submit" class="btn btn-primary">Save settings</button>
 </form>
 {% endblock %}

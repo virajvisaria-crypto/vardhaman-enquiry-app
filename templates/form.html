@@ -4,7 +4,8 @@
 <form method="POST" class="stacked-form">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <label>Customer name *
-    <input type="text" name="customer_name" required value="{{ enquiry.customer_name if enquiry else '' }}">
+    <input type="text" name="customer_name" id="customer_name" required value="{{ enquiry.customer_name if enquiry else '' }}" autocomplete="off">
+    <div id="customer-suggestions" class="typeahead-results" style="display:none"></div>
   </label>
   <label>Enquiry date
     <input type="date" name="enquiry_date" value="{{ enquiry.enquiry_date if enquiry else today }}">
@@ -125,6 +126,47 @@ function addProductLine() {
   }
   alert('Maximum 10 products per enquiry.');
 }
+// Customer typeahead
+(function(){
+  var input = document.getElementById('customer_name');
+  var box = document.getElementById('customer-suggestions');
+  var timer;
+  if (!input || !box) return;
+  input.addEventListener('input', function(){
+    clearTimeout(timer);
+    var q = input.value.trim();
+    if (q.length < 2) { box.style.display = 'none'; return; }
+    timer = setTimeout(function(){
+      fetch('/api/customers/search?q=' + encodeURIComponent(q))
+        .then(function(r){ return r.json(); })
+        .then(function(data){
+          if (!data.length) { box.style.display = 'none'; return; }
+          box.innerHTML = '';
+          data.forEach(function(c){
+            var d = document.createElement('div');
+            d.className = 'typeahead-item';
+            d.textContent = c.company_name + (c.contact_person ? ' (' + c.contact_person + ')' : '');
+            d.onclick = function(){
+              input.value = c.contact_person || c.company_name;
+              var cn = document.querySelector('input[name="company_name"]');
+              if (cn) cn.value = c.company_name;
+              var ph = document.querySelector('input[name="phone"]');
+              if (ph && c.phone) ph.value = c.phone;
+              var em = document.querySelector('input[name="email"]');
+              if (em && c.email) em.value = c.email;
+              box.style.display = 'none';
+            };
+            box.appendChild(d);
+          });
+          box.style.display = '';
+        });
+    }, 250);
+  });
+  document.addEventListener('click', function(e){
+    if (!box.contains(e.target) && e.target !== input) box.style.display = 'none';
+  });
+})();
+
 function removeProductLine(n) {
   const block = document.getElementById('item-block-' + n);
   block.style.display = 'none';

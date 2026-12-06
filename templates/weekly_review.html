@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Weekly Review</h1>
+  <a href="{{ url_for('sales_page') }}" class="btn">Back to Sales</a>
+</div>
+<p class="muted small">Read-only snapshot of the week: {{ monday.strftime('%d %b') }} - {{ sunday.strftime('%d %b %Y') }}.</p>
+
+{# Priority Actions (same as dashboard) #}
+{% if priority_actions %}
+<div class="priority-actions" style="margin-bottom:24px">
+  <h2 class="sec">Priority Actions</h2>
+  {% for a in priority_actions %}
+  <a href="{{ a.link }}" class="priority-card priority-{{ a.color }}">
+    <span class="priority-count">{{ a.count }}</span>
+    <span class="priority-text">{{ a.text }}</span>
+  </a>
+  {% endfor %}
+</div>
+{% endif %}
+
+{# Summary cards #}
+<div class="stats-grid stats-4">
+  <div class="stat-card">
+    <div class="stat-label">New Enquiries</div>
+    <div class="stat-value">{{ new_enquiries|length }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Confirmed This Week</div>
+    <div class="stat-value">{{ confirmed_this_week|length }}</div>
+    <div class="stat-sub">Rs. {{ confirmed_value|inr }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Follow-ups Completed</div>
+    <div class="stat-value">{{ followups_completed }}</div>
+  </div>
+  <div class="stat-card {{ 'stat-card-alert' if lost_this_week|length > 0 }}">
+    <div class="stat-label">Lost This Week</div>
+    <div class="stat-value">{{ lost_this_week|length }}</div>
+  </div>
+</div>
+
+{# New Enquiries #}
+{% if new_enquiries %}
+<h2 class="sec">New Enquiries</h2>
+<div class="table-wrap">
+  <table class="data-table">
+    <thead><tr><th>Customer</th><th>Company</th><th>Date</th><th>Partner</th><th></th></tr></thead>
+    <tbody>
+      {% for e in new_enquiries %}
+      <tr>
+        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}">{{ e.customer_name }}</a></td>
+        <td>{{ e.company_name or '-' }}</td>
+        <td class="cell-date">{{ e.enquiry_date|fdate }}</td>
+        <td>{{ e.partner_name or '-' }}</td>
+        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="link-quiet">View</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{# Confirmed this week #}
+{% if confirmed_this_week %}
+<h2 class="sec">Confirmed This Week</h2>
+<div class="table-wrap">
+  <table class="data-table">
+    <thead><tr><th>Customer</th><th>Company</th><th>Value</th><th></th></tr></thead>
+    <tbody>
+      {% for e in confirmed_this_week %}
+      <tr>
+        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}">{{ e.customer_name }}</a></td>
+        <td>{{ e.company_name or '-' }}</td>
+        <td>Rs. {{ e.val|inr }}</td>
+        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="link-quiet">View</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{# Lost this week #}
+{% if lost_this_week %}
+<h2 class="sec">Lost This Week</h2>
+<div class="table-wrap">
+  <table class="data-table">
+    <thead><tr><th>Customer</th><th>Company</th><th>Reason</th><th></th></tr></thead>
+    <tbody>
+      {% for e in lost_this_week %}
+      <tr>
+        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}">{{ e.customer_name }}</a></td>
+        <td>{{ e.company_name or '-' }}</td>
+        <td>{{ e.reason_name or '-' }}</td>
+        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="link-quiet">View</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{# Upcoming dispatches #}
+{% if upcoming_dispatches %}
+<h2 class="sec">Upcoming Dispatches <span class="sec-note">Next 7 days</span></h2>
+<div class="table-wrap">
+  <table class="data-table">
+    <thead><tr><th>Customer</th><th>Product</th><th>Delivery Date</th></tr></thead>
+    <tbody>
+      {% for d in upcoming_dispatches %}
+      <tr>
+        <td>{{ d.customer_name }}</td>
+        <td>{{ d.product_category or 'Product' }}</td>
+        <td class="cell-date">{{ d.item_delivery_date|fdate }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+<style>
+.priority-actions { display:flex; flex-direction:column; gap:8px; }
+.priority-card { display:flex; align-items:center; gap:14px; padding:14px 18px; background:var(--panel); border:1px solid var(--line); border-radius:10px; text-decoration:none; color:var(--ink); }
+.priority-card:hover { border-color:var(--accent); }
+.priority-count { font-size:1.4rem; font-weight:700; min-width:40px; text-align:center; font-variant-numeric:tabular-nums; }
+.priority-text { font-size:0.95rem; }
+.priority-danger .priority-count { color:var(--danger); }
+.priority-danger { border-left:3px solid var(--danger); }
+.priority-warn .priority-count { color:#b45309; }
+.priority-warn { border-left:3px solid #f59e0b; }
+</style>
+{% endblock %}

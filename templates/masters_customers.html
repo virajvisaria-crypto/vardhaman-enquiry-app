@@ -2,42 +2,67 @@
 {% block content %}
 <h1>Customer Master</h1>
 
-<div class="toolbar">
-  <form method="GET" action="{{ url_for('masters_customers') }}" class="inline-form">
-    <input type="text" name="q" value="{{ q }}" placeholder="Search customers...">
-    <button type="submit" class="btn">Search</button>
+<div class="filter-form">
+  <form method="GET" action="{{ url_for('masters_customers') }}" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
+    <label class="f-search">Search
+      <input type="text" name="q" value="{{ q }}" placeholder="Company or contact">
+    </label>
+    <label>Activity
+      <select name="inactivity">
+        <option value="">All</option>
+        <option value="active" {{ 'selected' if inactivity_filter == 'active' }}>Active</option>
+        <option value="warn" {{ 'selected' if inactivity_filter == 'warn' }}>Warning ({{ warn_days }}+ days)</option>
+        <option value="alert" {{ 'selected' if inactivity_filter == 'alert' }}>Alert ({{ alert_days }}+ days)</option>
+      </select>
+    </label>
+    <button type="submit" class="btn btn-primary">Filter</button>
+    {% if q or inactivity_filter %}
+    <a href="{{ url_for('masters_customers') }}" class="btn">Clear</a>
+    {% endif %}
   </form>
 </div>
 
-<table class="data-table">
-  <thead>
+<div class="table-wrap">
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>Company Name</th>
+        <th>Industry</th>
+        <th>Contact</th>
+        <th>Status</th>
+        <th>Enquiries</th>
+        <th>Confirmed</th>
+        <th>Last Order</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for item in customers %}
+    {% set c = item.customer %}
     <tr>
-      <th>Company Name</th>
-      <th>Industry</th>
-      <th>Contact</th>
-      <th>Status</th>
-      <th>Enquiries</th>
-      <th>Confirmed Lines</th>
+      <td>
+        <a href="{{ url_for('masters_customer_profile', cid=c.id) }}">{{ c.company_name }}</a>
+        {% if item.has_pending_merge %}<span class="tag" style="background:#fff3cd;color:#856404" title="Pending merge suggestion">Merge?</span>{% endif %}
+      </td>
+      <td>{{ c.industry_name or '-' }}</td>
+      <td>{{ c.contact_person or '-' }}</td>
+      <td>
+        {% if c.is_active %}<span class="badge badge-success">Active</span>
+        {% else %}<span class="badge badge-muted">Inactive</span>{% endif %}
+        {% if item.inactivity_badge == 'alert' %}<span class="inactivity-badge inactivity-alert">Alert</span>
+        {% elif item.inactivity_badge == 'warn' %}<span class="inactivity-badge inactivity-warn">Warning</span>{% endif %}
+      </td>
+      <td>{{ c.enquiry_count }}</td>
+      <td>{{ c.confirmed_item_count }}</td>
+      <td class="cell-date">{{ c.last_order_date[:10]|fdate if c.last_order_date else '-' }}</td>
+      <td><a href="{{ url_for('masters_customer_profile', cid=c.id) }}" class="link-quiet">View</a></td>
     </tr>
-  </thead>
-  <tbody>
-  {% for c in customers %}
-  <tr>
-    <td><a href="{{ url_for('masters_customer_profile', cid=c.id) }}">{{ c.company_name }}</a></td>
-    <td>{{ c.industry_name or '-' }}</td>
-    <td>{{ c.contact_person or '-' }}</td>
-    <td>
-      {% if c.is_active %}<span class="badge badge-success">Active</span>
-      {% else %}<span class="badge badge-muted">Inactive</span>{% endif %}
-    </td>
-    <td>{{ c.enquiry_count }}</td>
-    <td>{{ c.confirmed_item_count }}</td>
-  </tr>
-  {% else %}
-  <tr><td colspan="6" class="muted">No customers found.</td></tr>
-  {% endfor %}
-  </tbody>
-</table>
+    {% else %}
+    <tr><td colspan="8" class="muted">No customers found.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
 
 <details style="margin-top:24px">
   <summary class="btn">+ Add Customer</summary>
@@ -58,4 +83,10 @@
     <button type="submit" class="btn btn-primary">Add Customer</button>
   </form>
 </details>
+
+<style>
+.inactivity-badge { font-size:0.78rem; font-weight:600; padding:2px 8px; border-radius:999px; margin-left:4px; }
+.inactivity-warn { background:#fff3cd; color:#856404; }
+.inactivity-alert { background:var(--danger-tint); color:var(--danger); }
+</style>
 {% endblock %}

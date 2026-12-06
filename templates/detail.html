@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
+<p><a href="{{ request.referrer or url_for('enquiries') }}" class="link-quiet">&larr; Back</a></p>
 <div class="page-header">
   <h1>{{ enquiry.customer_name }}
     <span class="status-badge status-{{ enquiry.status or 'qualified' }}">{{ status_label }}</span>

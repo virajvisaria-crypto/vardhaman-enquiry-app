@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Feedback #{{ fb.id }}</h1>
+  <a href="{{ url_for('feedback_list') }}" class="btn">Back to Feedback</a>
+</div>
+
+<div class="detail-grid">
+  <div><span class="label">Type</span><span class="fb-type fb-type-{{ fb.feedback_type }}">{{ fb.feedback_type|replace('_',' ') }}</span></div>
+  <div><span class="label">Status</span><span class="fb-status fb-status-{{ fb.status }}">{{ fb.status|replace('_',' ') }}</span></div>
+  <div><span class="label">Submitted by</span>{{ fb.user_name }}</div>
+  <div><span class="label">Date</span>{{ fb.created_at[:10]|fdate if fb.created_at else '-' }}</div>
+  {% if fb.page_url %}<div><span class="label">Page</span>{{ fb.page_url }}</div>{% endif %}
+  {% if fb.record_ref %}<div><span class="label">Reference</span>{{ fb.record_ref }}</div>{% endif %}
+</div>
+
+<h2>Description</h2>
+<div class="quote-box">{{ fb.description }}</div>
+
+{% if attachments %}
+<h2>Attachments</h2>
+<div style="display:flex;gap:12px;flex-wrap:wrap">
+  {% for att in attachments %}
+  <a href="{{ url_for('feedback_attachment', fid=fb.id, aid=att.id) }}" target="_blank" class="att-thumb">
+    <img src="{{ url_for('feedback_attachment', fid=fb.id, aid=att.id) }}" alt="{{ att.original_filename }}" style="max-width:200px;max-height:150px;border-radius:8px;border:1px solid var(--line)">
+    <div class="muted small">{{ att.original_filename }}</div>
+  </a>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if fb.resolution_notes %}
+<h2>Resolution Notes</h2>
+<div class="quote-box">{{ fb.resolution_notes }}</div>
+{% endif %}
+
+{% if current_user and current_user.is_admin %}
+<h2>Update Status</h2>
+<form method="POST" action="{{ url_for('feedback_status_update', fid=fb.id) }}" class="stacked-form" style="max-width:500px">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>New status
+    <select name="status">
+      {% for s in ['new','under_review','planned','resolved','not_required'] %}
+      <option value="{{ s }}" {{ 'selected' if fb.status == s }}>{{ s|replace('_',' ') }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Notes
+    <textarea name="notes" rows="2" placeholder="Optional notes about this change"></textarea>
+  </label>
+  <button type="submit" class="btn btn-primary">Update</button>
+</form>
+{% endif %}
+
+{% if history %}
+<h2>Status History</h2>
+<div class="table-wrap">
+  <table class="data-table">
+    <thead><tr><th>Date</th><th>From</th><th>To</th><th>By</th><th>Notes</th></tr></thead>
+    <tbody>
+      {% for h in history %}
+      <tr>
+        <td class="cell-date">{{ h.changed_at[:10]|fdate if h.changed_at else '-' }}</td>
+        <td>{{ h.old_status|replace('_',' ') }}</td>
+        <td>{{ h.new_status|replace('_',' ') }}</td>
+        <td>{{ h.user_name }}</td>
+        <td>{{ h.notes or '-' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+<style>
+.fb-type { font-size:0.85rem; font-weight:600; padding:2px 8px; border-radius:999px; }
+.fb-type-not_working { background:var(--danger-tint); color:var(--danger); }
+.fb-type-confusing { background:#fff3cd; color:#856404; }
+.fb-type-info_needed { background:#d1ecf1; color:#0c5460; }
+.fb-type-feature_suggestion { background:var(--accent-tint); color:var(--accent); }
+.fb-status { font-size:0.85rem; font-weight:600; padding:2px 8px; border-radius:999px; }
+.fb-status-new { background:#e8f4fd; color:#0a6ebd; }
+.fb-status-under_review { background:#fff3cd; color:#856404; }
+.fb-status-planned { background:var(--accent-tint); color:var(--accent); }
+.fb-status-resolved { background:var(--ok-tint); color:var(--ok); }
+.fb-status-not_required { background:#f1f3f5; color:var(--muted); }
+.att-thumb { text-decoration:none; }
+</style>
+{% endblock %}
