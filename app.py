@@ -4557,7 +4557,8 @@ def _get_priority_actions(db, settings):
                  SELECT e.customer_id FROM enquiries e
                  JOIN enquiry_items i ON i.enquiry_id = e.id
                  WHERE i.confirmed = 1 AND e.customer_id IS NOT NULL
-                   AND COALESCE(i.dispatched_date, i.confirmed_date, e.enquiry_date) > ?
+                   AND COALESCE(i.dispatched_date, i.confirmed_date) > ?
+                   AND (i.dispatched_date IS NOT NULL OR i.confirmed_date IS NOT NULL)
              )""",
         (cutoff_inactivity,),
     ).fetchone()["c"]
@@ -4689,10 +4690,11 @@ def sales_page():
         base_params,
     ).fetchone()["v"] or 0
 
+    # Active pipeline: unconfirmed items in open enquiries (confirmed items are not pipeline).
     active_pipeline = db.execute(
         f"""SELECT COALESCE(SUM(i.rate * i.quantity), 0) v FROM enquiries e
             JOIN enquiry_items i ON i.enquiry_id = e.id {where}
-            AND e.status NOT IN ('lost','postponed')""",
+            AND e.status NOT IN ('lost','postponed') AND i.confirmed = 0""",
         base_params,
     ).fetchone()["v"] or 0
 
@@ -4834,11 +4836,14 @@ def sales_page():
             (sp["id"], quarter_start.isoformat(), quarter_end.isoformat()),
         ).fetchone()["v"] or 0
 
+        # Count only customers first seen on or after v2_live_date (genuinely new,
+        # not legacy records added during historical reconciliation).
+        new_cust_cutoff = v2_live_date if v2_live_date else quarter_start.isoformat()
         new_customers = db.execute(
             """SELECT COUNT(DISTINCT c.id) c FROM customers c
                JOIN enquiries e ON e.customer_id = c.id
-               WHERE e.salesperson_id = ? AND c.created_at >= ?""",
-            (sp["id"], quarter_start.isoformat()),
+               WHERE e.salesperson_id = ? AND c.created_at >= ? AND c.created_at >= ?""",
+            (sp["id"], quarter_start.isoformat(), new_cust_cutoff),
         ).fetchone()["c"]
 
         achievement_pct = round(100 * sp_confirmed / target, 1) if target > 0 else 0
@@ -4994,7 +4999,7 @@ def masters_customers():
         SELECT c.*, i.name as industry_name,
                COUNT(DISTINCT e.id) as enquiry_count,
                COUNT(DISTINCT CASE WHEN ei.confirmed=1 THEN ei.id END) as confirmed_item_count,
-               MAX(CASE WHEN ei.confirmed=1 THEN COALESCE(ei.dispatched_date, ei.confirmed_date, e.enquiry_date) END) as last_order_date
+               MAX(CASE WHEN ei.confirmed=1 AND (ei.dispatched_date IS NOT NULL OR ei.confirmed_date IS NOT NULL) THEN COALESCE(ei.dispatched_date, ei.confirmed_date) END) as last_order_date
         FROM customers c
         LEFT JOIN industries i ON i.id = c.industry_id
         LEFT JOIN enquiries e ON e.customer_id = c.id
@@ -5090,9 +5095,10 @@ def masters_customer_profile(cid):
     last_order = None
     if enquiry_ids:
         last_order = db.execute(
-            f"SELECT MAX(COALESCE(ei.dispatched_date, ei.confirmed_date, e.enquiry_date)) d "
+            f"SELECT MAX(COALESCE(ei.dispatched_date, ei.confirmed_date)) d "
             f"FROM enquiry_items ei JOIN enquiries e ON e.id=ei.enquiry_id "
-            f"WHERE ei.confirmed=1 AND ei.enquiry_id IN ({placeholders})",
+            f"WHERE ei.confirmed=1 AND (ei.dispatched_date IS NOT NULL OR ei.confirmed_date IS NOT NULL) "
+            f"AND ei.enquiry_id IN ({placeholders})",
             enquiry_ids,
         ).fetchone()["d"]
 
@@ -5141,39 +5147,62 @@ def masters_customer_profile(cid):
 # Phase 4: Feedback
 # ---------------------------------------------------------------------------
 
-FEEDBACK_UPLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "feedback_uploads")
-FEEDBACK_MAX_FILE_SIZE = 5 * 1024 * 1024  # 5 MB
+# On Railway, set FEEDBACK_UPLOAD_DIR to the mounted persistent volume path (e.g. /data/feedback_uploads).
+# In development, defaults to feedback_uploads/ inside the app directory.
+FEEDBACK_UPLOAD_DIR = os.environ.get(
+    "FEEDBACK_UPLOAD_DIR",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "feedback_uploads"),
+)
+FEEDBACK_MAX_FILE_SIZE = 5 * 1024 * 1024  # 5 MB per file
 FEEDBACK_MAX_ATTACHMENTS = 3
-FEEDBACK_ALLOWED_MAGIC = {
-    b'\x89PNG': 'png',
-    b'\xff\xd8\xff': 'jpg',
-}
+# Maximum decoded image size (width * height pixels) to reject pathological inputs.
+_FEEDBACK_MAX_PIXELS = 25_000_000  # 25 MP (e.g. 5000x5000)
 
-def _validate_image_bytes(data):
-    """Check first bytes for PNG/JPEG/WebP magic numbers. Returns extension or None."""
+
+def _validate_and_strip_image(data):
+    """Fully validate an uploaded image using Pillow.
+
+    1. Check magic bytes for PNG / JPEG / WebP.
+    2. Open with Pillow to detect corruption and measure dimensions.
+    3. Reject decompression-bomb inputs exceeding _FEEDBACK_MAX_PIXELS.
+    4. Re-save (strips EXIF) and return (clean_bytes, extension).
+    Returns (None, None) if the data is invalid.
+    """
+    from PIL import Image, UnidentifiedImageError
+
+    # Magic-byte check first (fast rejection).
     if data[:4] == b'\x89PNG':
-        return '.png'
-    if data[:3] == b'\xff\xd8\xff':
-        return '.jpg'
-    if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
-        return '.webp'
-    return None
+        expected_fmt = 'PNG'
+        ext = '.png'
+    elif data[:3] == b'\xff\xd8\xff':
+        expected_fmt = 'JPEG'
+        ext = '.jpg'
+    elif data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        expected_fmt = 'WEBP'
+        ext = '.webp'
+    else:
+        return None, None
 
-
-def _strip_exif(data, ext):
-    """Strip EXIF metadata if Pillow is available. Returns modified data."""
+    # Fully decode with Pillow to catch corruption and check dimensions.
     try:
-        from PIL import Image
+        Image.MAX_IMAGE_PIXELS = _FEEDBACK_MAX_PIXELS  # decompression bomb guard
         buf = io.BytesIO(data)
         img = Image.open(buf)
+        img.verify()  # detects truncated / corrupted files
+        # Re-open after verify (verify() exhausts the stream).
+        buf.seek(0)
+        img = Image.open(buf)
+        img.load()  # fully decode into memory
+        w, h = img.size
+        if w * h > _FEEDBACK_MAX_PIXELS:
+            return None, None
+        # Re-save without metadata (strips EXIF).
         clean = io.BytesIO()
-        fmt = {'png': 'PNG', 'jpg': 'JPEG', 'webp': 'WEBP'}.get(ext.lstrip('.'), 'PNG')
-        img.save(clean, format=fmt)
-        return clean.getvalue()
-    except ImportError:
-        return data
-    except Exception:
-        return data
+        save_fmt = {'PNG': 'PNG', 'JPEG': 'JPEG', 'WEBP': 'WEBP'}.get(expected_fmt, 'PNG')
+        img.save(clean, format=save_fmt)
+        return clean.getvalue(), ext
+    except (UnidentifiedImageError, Exception):
+        return None, None
 
 
 @app.route("/feedback")
@@ -5231,12 +5260,10 @@ def feedback_submit():
         if len(data) > FEEDBACK_MAX_FILE_SIZE:
             flash(f"File '{f.filename}' exceeds 5 MB limit. Skipped.", "error")
             continue
-        ext = _validate_image_bytes(data)
+        data, ext = _validate_and_strip_image(data)
         if ext is None:
-            flash(f"File '{f.filename}' is not a valid PNG, JPEG, or WebP image. Skipped.", "error")
+            flash(f"File '{f.filename}' is not a valid, readable PNG, JPEG, or WebP image. Skipped.", "error")
             continue
-        # Strip EXIF
-        data = _strip_exif(data, ext)
         # Safe filename
         orig_name = os.path.basename(f.filename)  # strip path components
         filename = uuid.uuid4().hex + ext

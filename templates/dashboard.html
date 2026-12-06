@@ -22,11 +22,12 @@
 {% endif %}
 
 {# Confirmed Orders at a Glance + Monthly Target #}
-<div class="stats-grid" style="margin-top:24px">
+<p class="muted small" style="margin-top:16px">Confirmed order value is based on confirmed quantities, not dispatched or invoiced amounts. Actual turnover and receivables will be available after Tally data is imported in a future phase.</p>
+<div class="stats-grid" style="margin-top:8px">
   <div class="stat-card">
-    <div class="stat-label">Confirmed Orders</div>
+    <div class="stat-label">Confirmed Order Value</div>
     <div class="stat-value">{{ confirmed_orders_count }}</div>
-    <div class="stat-sub">Rs. {{ confirmed_order_value|inr }} total value</div>
+    <div class="stat-sub">Rs. {{ confirmed_order_value|inr }} confirmed value</div>
   </div>
   <div class="stat-card">
     <div class="stat-label">Monthly Target Progress</div>

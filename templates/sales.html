@@ -173,7 +173,7 @@
 <h2 class="sec">Salesperson Performance <span class="sec-note">Q{{ current_quarter }} {{ quarter_year }}</span></h2>
 <div class="table-wrap">
   <table class="data-table">
-    <thead><tr><th>Name</th><th>Enquiries</th><th>Confirmed</th><th>Target</th><th>Achievement</th><th>Remaining</th><th>New Customers</th></tr></thead>
+    <thead><tr><th>Name</th><th>Enquiries</th><th>Confirmed</th><th>Target</th><th>Achievement</th><th>Remaining</th><th title="Customers first seen{% if v2_live_date %} on or after {{ v2_live_date }}{% else %} this quarter{% endif %} (excludes customers reconciled from historical records)">New Customers*</th></tr></thead>
     <tbody>
       {% for sp in sp_performance %}
       <tr>
@@ -189,6 +189,7 @@
     </tbody>
   </table>
 </div>
+<p class="muted small">* New Customers counts only customers first added{% if v2_live_date %} on or after {{ v2_live_date }}{% else %} during this quarter{% endif %}, to exclude customers reconciled from historical data.</p>
 {% endif %}
 
 {# Customer Concentration #}

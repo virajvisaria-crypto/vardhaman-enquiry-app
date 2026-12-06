@@ -480,13 +480,45 @@ Total:  191 passed, 0 failed
 - **Pagination**: 25 items per page. All filter parameters carried through pagination links.
   Total count computed from full result set before slicing.
 
+### Phase 4 Closeout fixes  (applied 2026-12-06)
+
+The following material gaps were identified and fixed after Phase 4 merge:
+
+| Fix | File | Detail |
+|-----|------|--------|
+| Pillow added to requirements.txt | `requirements.txt` | `Pillow>=10.0.0` now an explicit dependency |
+| Full image validation via Pillow | `app.py` | `_validate_and_strip_image()` replaces magic-byte-only check; uses `img.verify()` + `img.load()` to detect corruption; enforces 25 MP pixel limit; re-saves to strip EXIF. Rejects pathological inputs that pass magic-byte check but fail full decode. |
+| Railway persistent volume for uploads | `app.py` | `FEEDBACK_UPLOAD_DIR` now reads `FEEDBACK_UPLOAD_DIR` env var (default: `feedback_uploads/` in dev). Set to persistent volume path on Railway (e.g. `/data/feedback_uploads`). |
+| Active pipeline excludes confirmed items | `app.py` | Sales page `active_pipeline` query added `AND i.confirmed = 0`; confirmed quantities are now excluded from the pipeline figure. |
+| Reactivation uses only reliable dates | `app.py` | Customer reactivation (priority actions, masters_customers list, customer profile) no longer falls back to `e.enquiry_date` for legacy items. Only `dispatched_date` / `confirmed_date` are used; items without either are excluded from date-based reactivation logic. |
+| New Customers metric excludes legacy | `app.py` | Salesperson quarterly `new_customers` count now requires `c.created_at >= v2_live_date` (when set), preventing customers reconciled from historical data from inflating the new-customer metric. |
+| New Customers footnote in UI | `templates/sales.html` | Column header and footnote clarify that "New Customers" excludes historically-reconciled records. |
+| Dashboard turnover caveat | `templates/dashboard.html` | Explicit note that confirmed order value ≠ actual turnover; receivables unavailable until Tally import. |
+| Test suite updated | `test_phase4.py` | `test_invalid_file_rejected` updated to match new error message wording. |
+
+### Test results after closeout fixes
+```
+Phase 1:  30 passed, 0 failed   (python3 test_phase1.py; exit 0)
+Phase 2:  58 passed, 0 failed   (python3 test_phase2.py; exit 0)
+Phase 3:  61 passed, 0 failed   (python3 test_phase3.py; exit 0)
+Phase 4:  42 passed, 0 failed   (python3 test_phase4.py; exit 0)
+Total:   191 passed, 0 failed
+```
+
+### Notes from closeout investigation
+- **Earlier combined-pytest internal error**: The test suites use two different runners — Phase 1 uses a custom `sys.exit()`-based runner; Phases 2–4 use `unittest`. Running them together via `pytest test_phase1.py test_phase2.py` causes pytest to try to collect Phase 1's module-level code (including `shutil.copy2` and `os.environ["DB_PATH"]` assignments) before the test framework is set up, triggering `ModuleNotFoundError` or `OperationalError`. Each suite must be run individually with `python3 test_phaseN.py`.
+- **Historical database**: `vardhaman-backup.db` contains 1 enquiry and 0 orders (pre-V2 schema; no enquiry_items, confirmed values or invoice references). No meaningful before/after dataset is available for comparison.
+- **Partial confirmations**: Supported — `confirm-order` skips already-confirmed items idempotently, allowing unconfirmed items in the same enquiry to be confirmed in a later session. Multiple dispatches per confirmed item are supported via the `dispatches` table (cumulative total validated against `confirmed_qty`).
+- **Order list**: Has sort (4 columns) and show/hide completed filter. No pagination. Order list volume is bounded by confirmed items (typically smaller than enquiry list); pagination is deferred unless volume becomes a concern.
+- **Backup and attachments**: The database backup (`/settings/backup`) downloads the SQLite file. Feedback attachments live in `FEEDBACK_UPLOAD_DIR`; these are **not** included in the database backup. On Railway, the persistent volume should be backed up separately via Railway's volume snapshot feature.
+
 ### Unresolved issues / notes for Phase 5
 - Salesperson quarterly targets can be set via direct DB insert; no admin UI for editing targets yet.
-- Feedback file storage is on local filesystem (`feedback_uploads/`). Railway ephemeral storage
-  means uploads may be lost on redeploy. Consider S3/Cloudflare R2 in Phase 5 or later.
+- Feedback attachments are not included in the database backup; must be backed up via Railway volume snapshots.
 - The `enquiry_reviews` table referenced by Priority 6 (legacy enquiries) may need a review UI
   to be useful in practice.
 - Commission calculations still deferred to Phase 5.
+- Orders list has no pagination (deferred; volume is bounded by confirmed items).
 
 ---
 

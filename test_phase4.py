@@ -444,7 +444,7 @@ class TestFeedbackImageValidation(Phase4TestCase):
             "description": "With bad file",
             "attachments": [(io.BytesIO(b"This is not an image"), "test.txt")],
         }, content_type='multipart/form-data', follow_redirects=True)
-        self.assertIn(b"not a valid PNG", rv.data)
+        self.assertIn(b"not a valid", rv.data)
 
     def test_oversized_file_rejected(self):
         c = self.client
