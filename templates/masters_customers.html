@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Customer Master</h1>
+
+<div class="toolbar">
+  <form method="GET" action="{{ url_for('masters_customers') }}" class="inline-form">
+    <input type="text" name="q" value="{{ q }}" placeholder="Search customers...">
+    <button type="submit" class="btn">Search</button>
+  </form>
+</div>
+
+<table class="data-table">
+  <thead>
+    <tr>
+      <th>Company Name</th>
+      <th>Industry</th>
+      <th>Contact</th>
+      <th>Status</th>
+      <th>Enquiries</th>
+      <th>Confirmed Lines</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for c in customers %}
+  <tr>
+    <td><a href="{{ url_for('masters_customer_profile', cid=c.id) }}">{{ c.company_name }}</a></td>
+    <td>{{ c.industry_name or '-' }}</td>
+    <td>{{ c.contact_person or '-' }}</td>
+    <td>
+      {% if c.is_active %}<span class="badge badge-success">Active</span>
+      {% else %}<span class="badge badge-muted">Inactive</span>{% endif %}
+    </td>
+    <td>{{ c.enquiry_count }}</td>
+    <td>{{ c.confirmed_item_count }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="6" class="muted">No customers found.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<details style="margin-top:24px">
+  <summary class="btn">+ Add Customer</summary>
+  <form method="POST" action="{{ url_for('masters_customers_add') }}" class="stacked-form" style="max-width:500px; margin-top:12px">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Company Name * <input type="text" name="company_name" required></label>
+    <label>Industry
+      <select name="industry_id">
+        <option value="">-- none --</option>
+        {% for ind in industries %}
+        <option value="{{ ind.id }}">{{ ind.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Contact Person <input type="text" name="contact_person"></label>
+    <label>Phone <input type="tel" name="phone"></label>
+    <label>Email <input type="email" name="email"></label>
+    <button type="submit" class="btn btn-primary">Add Customer</button>
+  </form>
+</details>
+{% endblock %}

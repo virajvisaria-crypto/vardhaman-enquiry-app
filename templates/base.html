@@ -19,7 +19,12 @@
       <a href="{{ url_for('orders_page') }}" class="{{ 'active' if request.path.startswith('/orders') else '' }}">Orders</a>
       <a href="{{ url_for('dashboard') }}" class="{{ 'active' if request.path.startswith('/dashboard') else '' }}">Dashboard</a>
       {% if current_user.is_admin %}
-      <a href="{{ url_for('settings_page') }}" class="{{ 'active' if request.path.startswith('/settings') else '' }}">Settings</a>
+      <a href="{{ url_for('settings_page') }}" class="{{ 'active' if request.path == url_for('settings_page') else '' }}">Settings</a>
+      <a href="{{ url_for('masters_customers') }}" class="{{ 'active' if request.path.startswith('/masters/customers') else '' }}">Customers</a>
+      <a href="{{ url_for('masters_products') }}" class="{{ 'active' if request.path == url_for('masters_products') else '' }}">Products</a>
+      <a href="{{ url_for('masters_salespeople') }}" class="{{ 'active' if request.path == url_for('masters_salespeople') else '' }}">Salespeople</a>
+      <a href="{{ url_for('reconcile_products') }}" class="{{ 'active' if request.path.startswith('/reconcile/products') else '' }}">Reconcile Products</a>
+      <a href="{{ url_for('reconcile_customers') }}" class="{{ 'active' if request.path.startswith('/reconcile/customers') else '' }}">Reconcile Customers</a>
       {% endif %}
     </nav>
     <div class="user-info">

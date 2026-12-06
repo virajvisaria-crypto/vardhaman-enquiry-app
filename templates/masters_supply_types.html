@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Supply Types</h1>
+<table class="data-table">
+  <thead><tr><th>Name</th><th>Status</th><th></th></tr></thead>
+  <tbody>
+  {% for st in supply_types %}
+  <tr>
+    <td>{{ st.name }}</td>
+    <td>{% if st.is_active %}<span class="badge badge-success">Active</span>{% else %}<span class="badge badge-muted">Inactive</span>{% endif %}</td>
+    <td>
+      <form method="POST" action="{{ url_for('masters_supply_types_toggle', sid=st.id) }}" style="display:inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-small">{{ 'Deactivate' if st.is_active else 'Activate' }}</button>
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+<form method="POST" action="{{ url_for('masters_supply_types_add') }}" class="stacked-form" style="max-width:400px; margin-top:16px">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>Name * <input type="text" name="name" required></label>
+  <button type="submit" class="btn btn-primary">Add Supply Type</button>
+</form>
+{% endblock %}

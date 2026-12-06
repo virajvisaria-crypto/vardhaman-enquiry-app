@@ -8,6 +8,8 @@ import json
 import secrets
 import time
 import tempfile
+import difflib
+import string
 from collections import defaultdict
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
@@ -333,11 +335,455 @@ def _migration_002_indexes(db):
     db.execute("CREATE INDEX IF NOT EXISTS idx_audit_log_timestamp      ON audit_log(timestamp)")
 
 
+def _migration_003_product_master(db):
+    """Create product master tables and seed reference data."""
+    db.execute("""CREATE TABLE IF NOT EXISTS product_categories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        material TEXT NOT NULL,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        sort_order INTEGER NOT NULL DEFAULT 100,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(name COLLATE NOCASE)
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS supply_types (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        is_active INTEGER NOT NULL DEFAULT 1
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS product_aliases (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_category_id INTEGER NOT NULL REFERENCES product_categories(id),
+        alias TEXT NOT NULL,
+        UNIQUE(alias COLLATE NOCASE)
+    )""")
+
+    # Seed product_categories if empty
+    if db.execute("SELECT COUNT(*) FROM product_categories").fetchone()[0] == 0:
+        ts = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
+        pu_items = [
+            ("Wheels", "PU", 10),
+            ("Rollers", "PU", 20),
+            ("Sheets", "PU", 30),
+            ("Pads", "PU", 35),
+            ("Sleeves", "PU", 40),
+            ("Pigs", "PU", 45),
+            ("Rods & Bars", "PU", 50),
+            ("Blocks", "PU", 55),
+            ("Bushes", "PU", 57),
+            ("Buffers & Bump Stops", "PU", 60),
+            ("Seals & Gaskets", "PU", 62),
+            ("Rings & Spacers", "PU", 64),
+            ("Adhesives", "PU", 65),
+            ("Brushes", "PU", 67),
+            ("Custom Components", "PU", 70),
+        ]
+        other_items = [
+            ("Cast Nylon", "Cast Nylon", 80),
+            ("UHMWPE", "UHMWPE", 85),
+            ("Other Products", "Other Products", 90),
+            ("Freight & Other Charges", "Non-product", 100),
+        ]
+        for name, material, sort_order in pu_items + other_items:
+            db.execute(
+                "INSERT INTO product_categories (name, material, is_active, sort_order, created_at, updated_at) VALUES (?,?,1,?,?,?)",
+                (name, material, sort_order, ts, ts),
+            )
+
+    # Seed supply_types if empty
+    if db.execute("SELECT COUNT(*) FROM supply_types").fetchone()[0] == 0:
+        for name in ["New Product", "Recoating", "Repair", "Regrinding", "Other Service"]:
+            db.execute("INSERT INTO supply_types (name, is_active) VALUES (?, 1)", (name,))
+
+
+def _migration_004_industries_customers(db):
+    """Create industry and customer master tables."""
+    db.execute("""CREATE TABLE IF NOT EXISTS industries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        is_active INTEGER NOT NULL DEFAULT 1
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS customers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        company_name TEXT NOT NULL,
+        industry_id INTEGER REFERENCES industries(id),
+        contact_person TEXT,
+        phone TEXT,
+        email TEXT,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS customer_aliases (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        customer_id INTEGER NOT NULL REFERENCES customers(id),
+        alias TEXT NOT NULL COLLATE NOCASE,
+        UNIQUE(alias COLLATE NOCASE)
+    )""")
+
+    # Seed industries if empty
+    if db.execute("SELECT COUNT(*) FROM industries").fetchone()[0] == 0:
+        for name in [
+            "Steel",
+            "Offshore / Oil & Gas",
+            "Material Handling Equipment",
+            "Automotive Component Manufacturers",
+            "Roller Skating",
+            "Printing & Packaging",
+            "Engineering & OEM",
+            "Other",
+        ]:
+            db.execute("INSERT INTO industries (name, is_active) VALUES (?, 1)", (name,))
+
+
+def _migration_005_supporting_masters(db):
+    """Create units, lost_reasons, enquiry_sources, raw_materials tables."""
+    db.execute("""CREATE TABLE IF NOT EXISTS units (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        is_active INTEGER NOT NULL DEFAULT 1
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS lost_reasons (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        is_active INTEGER NOT NULL DEFAULT 1
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS enquiry_sources (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        is_active INTEGER NOT NULL DEFAULT 1
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS raw_materials (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        unit TEXT,
+        is_active INTEGER NOT NULL DEFAULT 1
+    )""")
+
+    if db.execute("SELECT COUNT(*) FROM units").fetchone()[0] == 0:
+        for name in ["Nos.", "Kg", "Metres", "Sq. metres", "Set", "Job"]:
+            db.execute("INSERT INTO units (name, is_active) VALUES (?, 1)", (name,))
+
+    if db.execute("SELECT COUNT(*) FROM lost_reasons").fetchone()[0] == 0:
+        for name in [
+            "Pricing", "Competition", "Customer not responding",
+            "Insufficient follow-up", "Technical requirements",
+            "Delivery timeline", "Payment terms", "Other",
+        ]:
+            db.execute("INSERT INTO lost_reasons (name, is_active) VALUES (?, 1)", (name,))
+
+    if db.execute("SELECT COUNT(*) FROM enquiry_sources").fetchone()[0] == 0:
+        for name in [
+            "IndiaMART", "Existing customer", "Sales representative",
+            "Referral", "Cold calling", "Website", "Other",
+        ]:
+            db.execute("INSERT INTO enquiry_sources (name, is_active) VALUES (?, 1)", (name,))
+
+
+def _migration_006_salespersons(db):
+    """Create salesperson and commission rate tables."""
+    db.execute("""CREATE TABLE IF NOT EXISTS salespersons (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        monthly_salary REAL,
+        quarterly_target REAL,
+        default_commission_pct REAL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS salesperson_commission_rates (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        salesperson_id INTEGER NOT NULL REFERENCES salespersons(id),
+        customer_id INTEGER REFERENCES customers(id),
+        commission_pct REAL NOT NULL,
+        effective_from TEXT NOT NULL,
+        effective_to TEXT,
+        notes TEXT,
+        created_at TEXT NOT NULL
+    )""")
+
+
+def _migration_007_historical_product_mappings(db):
+    """Create historical product mappings table and populate from enquiry_items."""
+    db.execute("""CREATE TABLE IF NOT EXISTS historical_product_mappings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        original_name TEXT NOT NULL UNIQUE,
+        product_category_id INTEGER REFERENCES product_categories(id),
+        supply_type_id INTEGER REFERENCES supply_types(id),
+        status TEXT NOT NULL DEFAULT 'pending',
+        review_required INTEGER NOT NULL DEFAULT 0,
+        affected_lines INTEGER NOT NULL DEFAULT 0,
+        confirmed_value REAL NOT NULL DEFAULT 0,
+        suggestion_confidence TEXT,
+        reviewed_by TEXT,
+        reviewed_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""")
+    # Populate/refresh from enquiry_items
+    _refresh_historical_product_mappings(db)
+
+
+def _migration_008_customer_merge_suggestions(db):
+    """Create customer merge suggestions table."""
+    db.execute("""CREATE TABLE IF NOT EXISTS customer_merge_suggestions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        customer_a_id INTEGER NOT NULL REFERENCES customers(id),
+        customer_b_id INTEGER NOT NULL REFERENCES customers(id),
+        similarity_score REAL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        reviewed_by TEXT,
+        reviewed_at TEXT,
+        created_at TEXT NOT NULL
+    )""")
+
+
+def _migration_009_link_items_to_product_master(db):
+    """Add product_category_id and supply_type_id FK columns to enquiry_items."""
+    cols = {r["name"] for r in db.execute("PRAGMA table_info(enquiry_items)")}
+    if "product_category_id" not in cols:
+        db.execute("ALTER TABLE enquiry_items ADD COLUMN product_category_id INTEGER REFERENCES product_categories(id)")
+    if "supply_type_id" not in cols:
+        db.execute("ALTER TABLE enquiry_items ADD COLUMN supply_type_id INTEGER REFERENCES supply_types(id)")
+
+
+def _migration_010_link_enquiries_to_customer_master(db):
+    """Add customer_id FK column to enquiries."""
+    cols = {r["name"] for r in db.execute("PRAGMA table_info(enquiries)")}
+    if "customer_id" not in cols:
+        db.execute("ALTER TABLE enquiries ADD COLUMN customer_id INTEGER REFERENCES customers(id)")
+
+
 # Ordered list of (version, name, callable).  Add new migrations here.
 _MIGRATIONS = [
     (1, "audit_log table",   _migration_001_audit_log),
     (2, "performance indexes", _migration_002_indexes),
+    (3, "product master tables", _migration_003_product_master),
+    (4, "industries and customer master", _migration_004_industries_customers),
+    (5, "supporting masters", _migration_005_supporting_masters),
+    (6, "salesperson master", _migration_006_salespersons),
+    (7, "historical product mappings", _migration_007_historical_product_mappings),
+    (8, "customer merge suggestions", _migration_008_customer_merge_suggestions),
+    (9, "link items to product master", _migration_009_link_items_to_product_master),
+    (10, "link enquiries to customer master", _migration_010_link_enquiries_to_customer_master),
 ]
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 helper functions: suggestion algorithm, reconciliation helpers
+# ---------------------------------------------------------------------------
+
+def _normalize_name(s):
+    """Lowercase, strip, collapse whitespace, remove punctuation for matching."""
+    if not s:
+        return ""
+    s = s.lower().strip()
+    s = s.translate(str.maketrans("", "", string.punctuation))
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def _suggest_product_mapping(original_name, db):
+    """Return (product_category_id, supply_type_id, confidence) for original_name."""
+    if not original_name or not original_name.strip():
+        return None, None, "manual"
+
+    name_stripped = original_name.strip()
+    if len(name_stripped) < 3:
+        return None, None, "manual"
+
+    norm = name_stripped.upper()
+    # Collapse extra spaces
+    norm = re.sub(r"\s+", " ", norm).strip()
+
+    # --- Supply type detection ---
+    supply_name = "New Product"
+    if re.search(r"\bREGRIND(ING)?\b", norm):
+        supply_name = "Regrinding"
+    elif re.search(r"\bRECOAT(ING)?\b", norm):
+        supply_name = "Recoating"
+    elif re.search(r"\bREPAIR\b", norm):
+        supply_name = "Repair"
+
+    supply_row = db.execute("SELECT id FROM supply_types WHERE name = ?", (supply_name,)).fetchone()
+    supply_type_id = supply_row["id"] if supply_row else None
+
+    # --- Material hint ---
+    material_hint = None
+    if re.search(r"\bUHMWPE\b", norm):
+        material_hint = "UHMWPE"
+    elif re.search(r"\b(CAST\s+)?NYLON\b", norm):
+        material_hint = "Cast Nylon"
+    elif re.search(r"\b(PU|POLYURETHANE)\b", norm):
+        material_hint = "PU"
+
+    # --- Product category keyword matching ---
+    category_name = None
+    confidence = "low"
+
+    # Check in priority order
+    if re.search(r"\b(FREIGHT|TRANSPORT(ATION)?|DELIVERY\s+CHARGE|CHARGES)\b", norm):
+        category_name = "Freight & Other Charges"
+        confidence = "high"
+    elif re.search(r"\bCAST\s+NYLON\b", norm):
+        category_name = "Cast Nylon"
+        confidence = "high"
+    elif material_hint == "UHMWPE" and re.search(r"\bSHEET(S)?\b", norm):
+        category_name = "UHMWPE"
+        confidence = "high"
+    elif material_hint == "UHMWPE":
+        category_name = "UHMWPE"
+        confidence = "high"
+    elif material_hint == "Cast Nylon":
+        category_name = "Cast Nylon"
+        confidence = "high"
+    elif re.search(r"\bADHESIVE(S)?\b", norm):
+        category_name = "Adhesives"
+        confidence = "high"
+    elif re.search(r"\bBRUSH(ES)?\b", norm):
+        category_name = "Brushes"
+        confidence = "high"
+    elif re.search(r"\bBUFF?ER(S)?\b|\bBUMP\s+STOP(S)?\b", norm):
+        category_name = "Buffers & Bump Stops"
+        confidence = "high"
+    elif re.search(r"\bSEAL(S)?\b|\bGASKET(S)?\b", norm):
+        category_name = "Seals & Gaskets"
+        confidence = "high"
+    elif re.search(r"\bRING(S)?\b|\bSPACER(S)?\b", norm):
+        category_name = "Rings & Spacers"
+        confidence = "high" if material_hint else "medium"
+    elif re.search(r"\bBUSH(ING|ES)?\b", norm):
+        category_name = "Bushes"
+        confidence = "high" if material_hint else "medium"
+    elif re.search(r"\bPIG(S)?\b", norm):
+        category_name = "Pigs"
+        confidence = "high"
+    elif re.search(r"\bBLOCK(S)?\b", norm):
+        category_name = "Blocks"
+        confidence = "high" if material_hint else "medium"
+    elif re.search(r"\bSLEEVE(S)?\b", norm):
+        category_name = "Sleeves"
+        confidence = "high" if material_hint else "medium"
+    elif re.search(r"\bPAD(S)?\b", norm):
+        category_name = "Pads"
+        confidence = "high" if material_hint else "medium"
+    elif re.search(r"\bROD(S)?\b|\bBAR(S)?\b", norm):
+        category_name = "Rods & Bars"
+        confidence = "high" if material_hint else "medium"
+    elif re.search(r"\bSHEET(S)?\b", norm):
+        if material_hint == "PU":
+            category_name = "Sheets"
+            confidence = "high"
+        else:
+            category_name = "Sheets"
+            confidence = "medium"
+    elif re.search(r"\bROLLER(S)?\b", norm):
+        category_name = "Rollers"
+        confidence = "high" if material_hint else "medium"
+    elif re.search(r"\bWHEEL(S)?\b", norm):
+        category_name = "Wheels"
+        confidence = "high" if material_hint else "medium"
+
+    if category_name is None:
+        return None, supply_type_id, "low"
+
+    # Look up the product_category_id
+    pc_row = db.execute("SELECT id FROM product_categories WHERE name = ?", (category_name,)).fetchone()
+    product_category_id = pc_row["id"] if pc_row else None
+
+    return product_category_id, supply_type_id, confidence
+
+
+def _refresh_historical_product_mappings(db):
+    """Scan enquiry_items for distinct product_category values and upsert into
+    historical_product_mappings. Never overwrites approved rows."""
+    ts = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
+
+    distinct_rows = db.execute(
+        """SELECT product_category,
+                  COUNT(*) as affected_lines,
+                  COALESCE(SUM(CASE WHEN confirmed=1 THEN rate*quantity ELSE 0 END), 0) as confirmed_value
+           FROM enquiry_items
+           WHERE product_category IS NOT NULL AND product_category != ''
+           GROUP BY product_category"""
+    ).fetchall()
+
+    for row in distinct_rows:
+        orig = row["product_category"]
+        affected = row["affected_lines"]
+        conf_val = row["confirmed_value"] or 0.0
+
+        existing = db.execute(
+            "SELECT id, status FROM historical_product_mappings WHERE original_name = ?", (orig,)
+        ).fetchone()
+
+        if existing:
+            # Always update stats; only regenerate suggestion if still pending
+            db.execute(
+                "UPDATE historical_product_mappings SET affected_lines=?, confirmed_value=?, updated_at=? WHERE id=?",
+                (affected, conf_val, ts, existing["id"]),
+            )
+        else:
+            # New entry: generate suggestion
+            pc_id, st_id, confidence = _suggest_product_mapping(orig, db)
+            norm = orig.upper()
+            review_required = 1 if confidence in ("low", "manual") else 0
+            db.execute(
+                """INSERT INTO historical_product_mappings
+                   (original_name, product_category_id, supply_type_id, status, review_required,
+                    affected_lines, confirmed_value, suggestion_confidence, created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (orig, pc_id, st_id, "pending", review_required,
+                 affected, conf_val, confidence, ts, ts),
+            )
+
+
+def _generate_customer_merge_suggestions(db):
+    """Find similar customer names and insert merge suggestions."""
+    _LEGAL_SUFFIXES = re.compile(
+        r"\b(pvt\.?\s*ltd\.?|private\s+limited|llp|limited|ltd\.?|co\.?|inc\.?|and\s+co\.?)\b",
+        re.IGNORECASE,
+    )
+
+    def _normalize_customer_name(name):
+        n = name.lower().strip()
+        n = _LEGAL_SUFFIXES.sub("", n)
+        n = n.translate(str.maketrans("", "", string.punctuation))
+        n = re.sub(r"\s+", " ", n).strip()
+        return n
+
+    customers = db.execute(
+        "SELECT id, company_name FROM customers WHERE is_active = 1"
+    ).fetchall()
+
+    ts = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
+    customers = list(customers)
+    for i in range(len(customers)):
+        for j in range(i + 1, len(customers)):
+            a = customers[i]
+            b = customers[j]
+            na = _normalize_customer_name(a["company_name"])
+            nb = _normalize_customer_name(b["company_name"])
+            if not na or not nb:
+                continue
+            ratio = difflib.SequenceMatcher(None, na, nb).ratio()
+            if ratio >= 0.8:
+                # Check not already exists (in either order)
+                existing = db.execute(
+                    """SELECT id FROM customer_merge_suggestions
+                       WHERE (customer_a_id=? AND customer_b_id=?) OR (customer_a_id=? AND customer_b_id=?)""",
+                    (a["id"], b["id"], b["id"], a["id"]),
+                ).fetchone()
+                if not existing:
+                    db.execute(
+                        """INSERT INTO customer_merge_suggestions
+                           (customer_a_id, customer_b_id, similarity_score, status, created_at)
+                           VALUES (?,?,?,?,?)""",
+                        (a["id"], b["id"], round(ratio, 4), "pending", ts),
+                    )
+    db.commit()
 
 
 # ---------------------------------------------------------------------------
@@ -909,7 +1355,12 @@ def enquiry_add():
         db.commit()
         flash("Enquiry added.", "success")
         return redirect(url_for("enquiries"))
-    return render_template("form.html", enquiry=None, items=[], today=today_ist().isoformat())
+    db = get_db()
+    product_categories = db.execute(
+        "SELECT * FROM product_categories WHERE is_active=1 ORDER BY material, sort_order, name"
+    ).fetchall()
+    return render_template("form.html", enquiry=None, items=[], today=today_ist().isoformat(),
+                           product_categories=product_categories)
 
 
 @app.route("/enquiry/<int:eid>")
@@ -1013,7 +1464,11 @@ def enquiry_edit(eid):
         flash("Enquiry updated.", "success")
         return redirect(url_for("enquiry_detail", eid=eid))
     items = db.execute("SELECT * FROM enquiry_items WHERE enquiry_id = ? ORDER BY id", (eid,)).fetchall()
-    return render_template("form.html", enquiry=enquiry, items=items, today=today_ist().isoformat())
+    product_categories = db.execute(
+        "SELECT * FROM product_categories WHERE is_active=1 ORDER BY material, sort_order, name"
+    ).fetchall()
+    return render_template("form.html", enquiry=enquiry, items=items, today=today_ist().isoformat(),
+                           product_categories=product_categories)
 
 
 @app.route("/enquiry/<int:eid>/delete", methods=["POST"])
@@ -1677,6 +2132,1116 @@ def enquiry_quote_email(eid):
         flash(f"Email failed to send: {exc}", "error")
 
     return redirect(url_for("enquiry_quote", eid=eid))
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 Routes: Master data management
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Product Categories Master
+# ---------------------------------------------------------------------------
+
+@app.route("/settings/masters/products")
+@login_required
+@admin_required
+def masters_products():
+    db = get_db()
+    categories = db.execute(
+        "SELECT * FROM product_categories ORDER BY material, sort_order, name"
+    ).fetchall()
+    aliases = db.execute(
+        "SELECT pa.*, pc.name as category_name FROM product_aliases pa "
+        "JOIN product_categories pc ON pc.id = pa.product_category_id"
+    ).fetchall()
+    supply_types = db.execute("SELECT * FROM supply_types ORDER BY name").fetchall()
+    return render_template("masters_products.html",
+                           categories=categories, aliases=aliases, supply_types=supply_types)
+
+
+@app.route("/settings/masters/products/add", methods=["POST"])
+@login_required
+@admin_required
+def masters_products_add():
+    db = get_db()
+    name = request.form.get("name", "").strip()
+    material = request.form.get("material", "").strip()
+    valid_materials = ["PU", "Cast Nylon", "UHMWPE", "Other Products", "Non-product"]
+    if not name:
+        flash("Product category name is required.", "error")
+        return redirect(url_for("masters_products"))
+    if material not in valid_materials:
+        flash("Invalid material type.", "error")
+        return redirect(url_for("masters_products"))
+    try:
+        sort_order = int(request.form.get("sort_order", "100") or "100")
+    except ValueError:
+        sort_order = 100
+    # Case-insensitive duplicate check
+    existing = db.execute(
+        "SELECT id FROM product_categories WHERE name = ? COLLATE NOCASE", (name,)
+    ).fetchone()
+    if existing:
+        flash(f"A product category named '{name}' already exists.", "error")
+        return redirect(url_for("masters_products"))
+    ts = now_str()
+    cur = db.execute(
+        "INSERT INTO product_categories (name, material, is_active, sort_order, created_at, updated_at) VALUES (?,?,1,?,?,?)",
+        (name, material, sort_order, ts, ts),
+    )
+    db.commit()
+    log_audit("product_category_add", "product_category", cur.lastrowid,
+              new_values={"name": name, "material": material, "sort_order": sort_order})
+    flash(f"Product category '{name}' added.", "success")
+    return redirect(url_for("masters_products"))
+
+
+@app.route("/settings/masters/products/<int:cid>/edit", methods=["POST"])
+@login_required
+@admin_required
+def masters_products_edit(cid):
+    db = get_db()
+    category = db.execute("SELECT * FROM product_categories WHERE id = ?", (cid,)).fetchone()
+    if not category:
+        flash("Category not found.", "error")
+        return redirect(url_for("masters_products"))
+    name = request.form.get("name", "").strip()
+    material = request.form.get("material", "").strip()
+    valid_materials = ["PU", "Cast Nylon", "UHMWPE", "Other Products", "Non-product"]
+    if not name or material not in valid_materials:
+        flash("Name and valid material are required.", "error")
+        return redirect(url_for("masters_products"))
+    try:
+        sort_order = int(request.form.get("sort_order", "100") or "100")
+    except ValueError:
+        sort_order = 100
+    # Check no conflict with another record
+    conflict = db.execute(
+        "SELECT id FROM product_categories WHERE name = ? COLLATE NOCASE AND id != ?", (name, cid)
+    ).fetchone()
+    if conflict:
+        flash(f"Another category named '{name}' already exists.", "error")
+        return redirect(url_for("masters_products"))
+    old_vals = {"name": category["name"], "material": category["material"], "sort_order": category["sort_order"]}
+    db.execute(
+        "UPDATE product_categories SET name=?, material=?, sort_order=?, updated_at=? WHERE id=?",
+        (name, material, sort_order, now_str(), cid),
+    )
+    db.commit()
+    log_audit("product_category_edit", "product_category", cid,
+              old_values=old_vals, new_values={"name": name, "material": material, "sort_order": sort_order})
+    flash("Category updated.", "success")
+    return redirect(url_for("masters_products"))
+
+
+@app.route("/settings/masters/products/<int:cid>/toggle", methods=["POST"])
+@login_required
+@admin_required
+def masters_products_toggle(cid):
+    db = get_db()
+    category = db.execute("SELECT * FROM product_categories WHERE id = ?", (cid,)).fetchone()
+    if not category:
+        flash("Category not found.", "error")
+        return redirect(url_for("masters_products"))
+    new_status = 0 if category["is_active"] else 1
+    db.execute("UPDATE product_categories SET is_active=?, updated_at=? WHERE id=?",
+               (new_status, now_str(), cid))
+    db.commit()
+    log_audit("product_category_toggle", "product_category", cid,
+              old_values={"is_active": category["is_active"]},
+              new_values={"is_active": new_status})
+    flash(f"Category {'activated' if new_status else 'deactivated'}.", "success")
+    return redirect(url_for("masters_products"))
+
+
+@app.route("/settings/masters/products/<int:cid>/alias/add", methods=["POST"])
+@login_required
+@admin_required
+def masters_products_alias_add(cid):
+    db = get_db()
+    alias = request.form.get("alias", "").strip()
+    if not alias:
+        flash("Alias cannot be empty.", "error")
+        return redirect(url_for("masters_products"))
+    existing = db.execute(
+        "SELECT id FROM product_aliases WHERE alias = ? COLLATE NOCASE", (alias,)
+    ).fetchone()
+    if existing:
+        flash(f"Alias '{alias}' already exists.", "error")
+        return redirect(url_for("masters_products"))
+    db.execute("INSERT INTO product_aliases (product_category_id, alias) VALUES (?,?)", (cid, alias))
+    db.commit()
+    log_audit("product_alias_add", "product_alias", cid, new_values={"alias": alias})
+    flash(f"Alias '{alias}' added.", "success")
+    return redirect(url_for("masters_products"))
+
+
+@app.route("/settings/masters/products/<int:cid>/alias/<int:aid>/delete", methods=["POST"])
+@login_required
+@admin_required
+def masters_products_alias_delete(cid, aid):
+    db = get_db()
+    alias_row = db.execute("SELECT * FROM product_aliases WHERE id=? AND product_category_id=?", (aid, cid)).fetchone()
+    if not alias_row:
+        flash("Alias not found.", "error")
+        return redirect(url_for("masters_products"))
+    db.execute("DELETE FROM product_aliases WHERE id=?", (aid,))
+    db.commit()
+    log_audit("product_alias_delete", "product_alias", aid, old_values={"alias": alias_row["alias"]})
+    flash("Alias deleted.", "success")
+    return redirect(url_for("masters_products"))
+
+
+# ---------------------------------------------------------------------------
+# Supply Types Master
+# ---------------------------------------------------------------------------
+
+@app.route("/settings/masters/supply-types")
+@login_required
+@admin_required
+def masters_supply_types():
+    db = get_db()
+    supply_types = db.execute("SELECT * FROM supply_types ORDER BY name").fetchall()
+    return render_template("masters_supply_types.html", supply_types=supply_types)
+
+
+@app.route("/settings/masters/supply-types/add", methods=["POST"])
+@login_required
+@admin_required
+def masters_supply_types_add():
+    db = get_db()
+    name = request.form.get("name", "").strip()
+    if not name:
+        flash("Supply type name is required.", "error")
+        return redirect(url_for("masters_supply_types"))
+    existing = db.execute("SELECT id FROM supply_types WHERE name = ? COLLATE NOCASE", (name,)).fetchone()
+    if existing:
+        flash(f"Supply type '{name}' already exists.", "error")
+        return redirect(url_for("masters_supply_types"))
+    cur = db.execute("INSERT INTO supply_types (name, is_active) VALUES (?,1)", (name,))
+    db.commit()
+    log_audit("supply_type_add", "supply_type", cur.lastrowid, new_values={"name": name})
+    flash(f"Supply type '{name}' added.", "success")
+    return redirect(url_for("masters_supply_types"))
+
+
+@app.route("/settings/masters/supply-types/<int:sid>/toggle", methods=["POST"])
+@login_required
+@admin_required
+def masters_supply_types_toggle(sid):
+    db = get_db()
+    st = db.execute("SELECT * FROM supply_types WHERE id=?", (sid,)).fetchone()
+    if not st:
+        flash("Supply type not found.", "error")
+        return redirect(url_for("masters_supply_types"))
+    new_status = 0 if st["is_active"] else 1
+    db.execute("UPDATE supply_types SET is_active=? WHERE id=?", (new_status, sid))
+    db.commit()
+    log_audit("supply_type_toggle", "supply_type", sid,
+              old_values={"is_active": st["is_active"]}, new_values={"is_active": new_status})
+    flash(f"Supply type {'activated' if new_status else 'deactivated'}.", "success")
+    return redirect(url_for("masters_supply_types"))
+
+
+# ---------------------------------------------------------------------------
+# Customers Master
+# ---------------------------------------------------------------------------
+
+@app.route("/masters/customers")
+@login_required
+def masters_customers():
+    db = get_db()
+    q = request.args.get("q", "").strip()
+    query = """
+        SELECT c.*, i.name as industry_name,
+               COUNT(DISTINCT e.id) as enquiry_count,
+               COUNT(DISTINCT CASE WHEN ei.confirmed=1 THEN ei.id END) as confirmed_item_count
+        FROM customers c
+        LEFT JOIN industries i ON i.id = c.industry_id
+        LEFT JOIN enquiries e ON e.customer_id = c.id
+        LEFT JOIN enquiry_items ei ON ei.enquiry_id = e.id
+    """
+    if q:
+        query += " WHERE c.company_name LIKE ? OR c.contact_person LIKE ?"
+        query += " GROUP BY c.id ORDER BY c.company_name"
+        customers = db.execute(query, (f"%{q}%", f"%{q}%")).fetchall()
+    else:
+        query += " GROUP BY c.id ORDER BY c.company_name"
+        customers = db.execute(query).fetchall()
+    industries = db.execute("SELECT * FROM industries WHERE is_active=1 ORDER BY name").fetchall()
+    return render_template("masters_customers.html", customers=customers, industries=industries, q=q)
+
+
+@app.route("/masters/customers/<int:cid>")
+@login_required
+def masters_customer_profile(cid):
+    db = get_db()
+    customer = db.execute(
+        "SELECT c.*, i.name as industry_name FROM customers c LEFT JOIN industries i ON i.id=c.industry_id WHERE c.id=?",
+        (cid,)
+    ).fetchone()
+    if not customer:
+        flash("Customer not found.", "error")
+        return redirect(url_for("masters_customers"))
+    aliases = db.execute("SELECT * FROM customer_aliases WHERE customer_id=?", (cid,)).fetchall()
+    enquiries = db.execute("SELECT * FROM enquiries WHERE customer_id=? ORDER BY enquiry_date DESC", (cid,)).fetchall()
+    enquiry_ids = [e["id"] for e in enquiries]
+    confirmed_items = []
+    confirmed_value = 0.0
+    if enquiry_ids:
+        placeholders = ",".join("?" * len(enquiry_ids))
+        confirmed_items = db.execute(
+            f"SELECT ei.*, e.enquiry_date FROM enquiry_items ei JOIN enquiries e ON e.id=ei.enquiry_id "
+            f"WHERE ei.confirmed=1 AND ei.enquiry_id IN ({placeholders})",
+            enquiry_ids,
+        ).fetchall()
+        confirmed_value = sum(
+            _to_float(i["rate"]) * _to_float(i["quantity"], 1.0)
+            for i in confirmed_items
+        )
+    industries = db.execute("SELECT * FROM industries WHERE is_active=1 ORDER BY name").fetchall()
+    return render_template(
+        "masters_customer_profile.html",
+        customer=customer, aliases=aliases, enquiries=enquiries,
+        confirmed_items=confirmed_items, confirmed_value=confirmed_value,
+        industries=industries,
+    )
+
+
+@app.route("/masters/customers/add", methods=["POST"])
+@login_required
+@admin_required
+def masters_customers_add():
+    db = get_db()
+    company_name = request.form.get("company_name", "").strip()
+    if not company_name:
+        flash("Company name is required.", "error")
+        return redirect(url_for("masters_customers"))
+    # Case-insensitive duplicate check (also check aliases)
+    existing = db.execute(
+        "SELECT id FROM customers WHERE company_name = ? COLLATE NOCASE", (company_name,)
+    ).fetchone()
+    if existing:
+        flash(f"A customer named '{company_name}' already exists.", "error")
+        return redirect(url_for("masters_customers"))
+    alias_match = db.execute(
+        "SELECT id FROM customer_aliases WHERE alias = ? COLLATE NOCASE", (company_name,)
+    ).fetchone()
+    if alias_match:
+        flash(f"'{company_name}' already exists as an alias.", "error")
+        return redirect(url_for("masters_customers"))
+    industry_id = request.form.get("industry_id") or None
+    if industry_id:
+        try:
+            industry_id = int(industry_id)
+        except ValueError:
+            industry_id = None
+    contact_person = request.form.get("contact_person", "").strip() or None
+    phone = request.form.get("phone", "").strip() or None
+    email = request.form.get("email", "").strip() or None
+    ts = now_str()
+    cur = db.execute(
+        "INSERT INTO customers (company_name, industry_id, contact_person, phone, email, is_active, created_at, updated_at) VALUES (?,?,?,?,?,1,?,?)",
+        (company_name, industry_id, contact_person, phone, email, ts, ts),
+    )
+    db.commit()
+    log_audit("customer_add", "customer", cur.lastrowid,
+              new_values={"company_name": company_name, "industry_id": industry_id})
+    flash(f"Customer '{company_name}' added.", "success")
+    return redirect(url_for("masters_customers"))
+
+
+@app.route("/masters/customers/<int:cid>/edit", methods=["POST"])
+@login_required
+@admin_required
+def masters_customers_edit(cid):
+    db = get_db()
+    customer = db.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
+    if not customer:
+        flash("Customer not found.", "error")
+        return redirect(url_for("masters_customers"))
+    company_name = request.form.get("company_name", "").strip()
+    if not company_name:
+        flash("Company name is required.", "error")
+        return redirect(url_for("masters_customer_profile", cid=cid))
+    conflict = db.execute(
+        "SELECT id FROM customers WHERE company_name = ? COLLATE NOCASE AND id != ?", (company_name, cid)
+    ).fetchone()
+    if conflict:
+        flash(f"Another customer named '{company_name}' already exists.", "error")
+        return redirect(url_for("masters_customer_profile", cid=cid))
+    industry_id = request.form.get("industry_id") or None
+    if industry_id:
+        try:
+            industry_id = int(industry_id)
+        except ValueError:
+            industry_id = None
+    contact_person = request.form.get("contact_person", "").strip() or None
+    phone = request.form.get("phone", "").strip() or None
+    email = request.form.get("email", "").strip() or None
+    old_vals = dict(customer)
+    db.execute(
+        "UPDATE customers SET company_name=?, industry_id=?, contact_person=?, phone=?, email=?, updated_at=? WHERE id=?",
+        (company_name, industry_id, contact_person, phone, email, now_str(), cid),
+    )
+    db.commit()
+    log_audit("customer_edit", "customer", cid,
+              old_values={"company_name": customer["company_name"]},
+              new_values={"company_name": company_name})
+    flash("Customer updated.", "success")
+    return redirect(url_for("masters_customer_profile", cid=cid))
+
+
+@app.route("/masters/customers/<int:cid>/toggle", methods=["POST"])
+@login_required
+@admin_required
+def masters_customers_toggle(cid):
+    db = get_db()
+    customer = db.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
+    if not customer:
+        flash("Customer not found.", "error")
+        return redirect(url_for("masters_customers"))
+    new_status = 0 if customer["is_active"] else 1
+    db.execute("UPDATE customers SET is_active=?, updated_at=? WHERE id=?", (new_status, now_str(), cid))
+    db.commit()
+    log_audit("customer_toggle", "customer", cid,
+              old_values={"is_active": customer["is_active"]},
+              new_values={"is_active": new_status})
+    flash(f"Customer {'activated' if new_status else 'deactivated'}.", "success")
+    return redirect(url_for("masters_customers"))
+
+
+@app.route("/masters/customers/<int:cid>/alias/add", methods=["POST"])
+@login_required
+@admin_required
+def masters_customers_alias_add(cid):
+    db = get_db()
+    alias = request.form.get("alias", "").strip()
+    if not alias:
+        flash("Alias cannot be empty.", "error")
+        return redirect(url_for("masters_customer_profile", cid=cid))
+    existing = db.execute(
+        "SELECT id FROM customer_aliases WHERE alias = ? COLLATE NOCASE", (alias,)
+    ).fetchone()
+    if existing:
+        flash(f"Alias '{alias}' already exists.", "error")
+        return redirect(url_for("masters_customer_profile", cid=cid))
+    db.execute("INSERT INTO customer_aliases (customer_id, alias) VALUES (?,?)", (cid, alias))
+    db.commit()
+    log_audit("customer_alias_add", "customer_alias", cid, new_values={"alias": alias})
+    flash(f"Alias '{alias}' added.", "success")
+    return redirect(url_for("masters_customer_profile", cid=cid))
+
+
+@app.route("/masters/customers/<int:cid>/alias/<int:aid>/delete", methods=["POST"])
+@login_required
+@admin_required
+def masters_customers_alias_delete(cid, aid):
+    db = get_db()
+    alias_row = db.execute(
+        "SELECT * FROM customer_aliases WHERE id=? AND customer_id=?", (aid, cid)
+    ).fetchone()
+    if not alias_row:
+        flash("Alias not found.", "error")
+        return redirect(url_for("masters_customer_profile", cid=cid))
+    db.execute("DELETE FROM customer_aliases WHERE id=?", (aid,))
+    db.commit()
+    log_audit("customer_alias_delete", "customer_alias", aid, old_values={"alias": alias_row["alias"]})
+    flash("Alias deleted.", "success")
+    return redirect(url_for("masters_customer_profile", cid=cid))
+
+
+# ---------------------------------------------------------------------------
+# Simple Masters (generic)
+# ---------------------------------------------------------------------------
+
+_SIMPLE_MASTERS = {
+    "industries": {
+        "table": "industries", "label": "Industry", "label_plural": "Industries", "has_unit": False,
+    },
+    "units": {
+        "table": "units", "label": "Unit", "label_plural": "Units", "has_unit": False,
+    },
+    "lost-reasons": {
+        "table": "lost_reasons", "label": "Lost Reason", "label_plural": "Lost Reasons", "has_unit": False,
+    },
+    "enquiry-sources": {
+        "table": "enquiry_sources", "label": "Enquiry Source", "label_plural": "Enquiry Sources", "has_unit": False,
+    },
+    "raw-materials": {
+        "table": "raw_materials", "label": "Raw Material", "label_plural": "Raw Materials", "has_unit": True,
+    },
+}
+
+
+@app.route("/settings/masters/<master>")
+@login_required
+@admin_required
+def simple_master(master):
+    if master not in _SIMPLE_MASTERS:
+        flash("Unknown master.", "error")
+        return redirect(url_for("settings_page"))
+    cfg = _SIMPLE_MASTERS[master]
+    db = get_db()
+    rows = db.execute(f"SELECT * FROM {cfg['table']} ORDER BY name").fetchall()
+    return render_template("masters_simple.html", master=cfg, master_key=master, rows=rows)
+
+
+@app.route("/settings/masters/<master>/add", methods=["POST"])
+@login_required
+@admin_required
+def simple_master_add(master):
+    if master not in _SIMPLE_MASTERS:
+        flash("Unknown master.", "error")
+        return redirect(url_for("settings_page"))
+    cfg = _SIMPLE_MASTERS[master]
+    db = get_db()
+    name = request.form.get("name", "").strip()
+    if not name:
+        flash("Name is required.", "error")
+        return redirect(url_for("simple_master", master=master))
+    existing = db.execute(
+        f"SELECT id FROM {cfg['table']} WHERE name = ? COLLATE NOCASE", (name,)
+    ).fetchone()
+    if existing:
+        flash(f"'{name}' already exists.", "error")
+        return redirect(url_for("simple_master", master=master))
+    if cfg["has_unit"]:
+        unit = request.form.get("unit", "").strip() or None
+        cur = db.execute(f"INSERT INTO {cfg['table']} (name, unit, is_active) VALUES (?,?,1)", (name, unit))
+    else:
+        cur = db.execute(f"INSERT INTO {cfg['table']} (name, is_active) VALUES (?,1)", (name,))
+    db.commit()
+    log_audit(f"{cfg['table']}_add", cfg["table"], cur.lastrowid, new_values={"name": name})
+    flash(f"'{name}' added.", "success")
+    return redirect(url_for("simple_master", master=master))
+
+
+@app.route("/settings/masters/<master>/<int:rid>/toggle", methods=["POST"])
+@login_required
+@admin_required
+def simple_master_toggle(master, rid):
+    if master not in _SIMPLE_MASTERS:
+        flash("Unknown master.", "error")
+        return redirect(url_for("settings_page"))
+    cfg = _SIMPLE_MASTERS[master]
+    db = get_db()
+    row = db.execute(f"SELECT * FROM {cfg['table']} WHERE id=?", (rid,)).fetchone()
+    if not row:
+        flash("Record not found.", "error")
+        return redirect(url_for("simple_master", master=master))
+    new_status = 0 if row["is_active"] else 1
+    db.execute(f"UPDATE {cfg['table']} SET is_active=? WHERE id=?", (new_status, rid))
+    db.commit()
+    log_audit(f"{cfg['table']}_toggle", cfg["table"], rid,
+              old_values={"is_active": row["is_active"]}, new_values={"is_active": new_status})
+    flash(f"{'Activated' if new_status else 'Deactivated'}.", "success")
+    return redirect(url_for("simple_master", master=master))
+
+
+# ---------------------------------------------------------------------------
+# Salesperson Master
+# ---------------------------------------------------------------------------
+
+@app.route("/settings/masters/salespeople")
+@login_required
+@admin_required
+def masters_salespeople():
+    db = get_db()
+    salespeople = db.execute("SELECT * FROM salespersons ORDER BY name").fetchall()
+    commission_rates = db.execute(
+        """SELECT scr.*, c.company_name as customer_name
+           FROM salesperson_commission_rates scr
+           LEFT JOIN customers c ON c.id = scr.customer_id
+           ORDER BY scr.salesperson_id, scr.effective_from DESC"""
+    ).fetchall()
+    customers = db.execute("SELECT id, company_name FROM customers WHERE is_active=1 ORDER BY company_name").fetchall()
+    return render_template("masters_salespeople.html",
+                           salespeople=salespeople,
+                           commission_rates=commission_rates,
+                           customers=customers)
+
+
+@app.route("/settings/masters/salespeople/add", methods=["POST"])
+@login_required
+@admin_required
+def masters_salespeople_add():
+    db = get_db()
+    name = request.form.get("name", "").strip()
+    if not name:
+        flash("Name is required.", "error")
+        return redirect(url_for("masters_salespeople"))
+    monthly_salary = request.form.get("monthly_salary", "").strip() or None
+    quarterly_target = request.form.get("quarterly_target", "").strip() or None
+    default_commission_pct = request.form.get("default_commission_pct", "").strip() or None
+    try:
+        monthly_salary = float(monthly_salary) if monthly_salary else None
+        quarterly_target = float(quarterly_target) if quarterly_target else None
+        default_commission_pct = float(default_commission_pct) if default_commission_pct else None
+    except ValueError:
+        flash("Salary, target, and commission must be numbers.", "error")
+        return redirect(url_for("masters_salespeople"))
+    ts = now_str()
+    cur = db.execute(
+        "INSERT INTO salespersons (name, is_active, monthly_salary, quarterly_target, default_commission_pct, created_at, updated_at) VALUES (?,1,?,?,?,?,?)",
+        (name, monthly_salary, quarterly_target, default_commission_pct, ts, ts),
+    )
+    db.commit()
+    log_audit("salesperson_add", "salesperson", cur.lastrowid, new_values={"name": name})
+    flash(f"Salesperson '{name}' added.", "success")
+    return redirect(url_for("masters_salespeople"))
+
+
+@app.route("/settings/masters/salespeople/<int:sid>/edit", methods=["POST"])
+@login_required
+@admin_required
+def masters_salespeople_edit(sid):
+    db = get_db()
+    sp = db.execute("SELECT * FROM salespersons WHERE id=?", (sid,)).fetchone()
+    if not sp:
+        flash("Salesperson not found.", "error")
+        return redirect(url_for("masters_salespeople"))
+    name = request.form.get("name", "").strip()
+    if not name:
+        flash("Name is required.", "error")
+        return redirect(url_for("masters_salespeople"))
+    monthly_salary = request.form.get("monthly_salary", "").strip() or None
+    quarterly_target = request.form.get("quarterly_target", "").strip() or None
+    default_commission_pct = request.form.get("default_commission_pct", "").strip() or None
+    try:
+        monthly_salary = float(monthly_salary) if monthly_salary else None
+        quarterly_target = float(quarterly_target) if quarterly_target else None
+        default_commission_pct = float(default_commission_pct) if default_commission_pct else None
+    except ValueError:
+        flash("Salary, target, and commission must be numbers.", "error")
+        return redirect(url_for("masters_salespeople"))
+    old_vals = {"name": sp["name"]}
+    db.execute(
+        "UPDATE salespersons SET name=?, monthly_salary=?, quarterly_target=?, default_commission_pct=?, updated_at=? WHERE id=?",
+        (name, monthly_salary, quarterly_target, default_commission_pct, now_str(), sid),
+    )
+    db.commit()
+    log_audit("salesperson_edit", "salesperson", sid, old_values=old_vals, new_values={"name": name})
+    flash("Salesperson updated.", "success")
+    return redirect(url_for("masters_salespeople"))
+
+
+@app.route("/settings/masters/salespeople/<int:sid>/toggle", methods=["POST"])
+@login_required
+@admin_required
+def masters_salespeople_toggle(sid):
+    db = get_db()
+    sp = db.execute("SELECT * FROM salespersons WHERE id=?", (sid,)).fetchone()
+    if not sp:
+        flash("Salesperson not found.", "error")
+        return redirect(url_for("masters_salespeople"))
+    new_status = 0 if sp["is_active"] else 1
+    db.execute("UPDATE salespersons SET is_active=?, updated_at=? WHERE id=?", (new_status, now_str(), sid))
+    db.commit()
+    log_audit("salesperson_toggle", "salesperson", sid,
+              old_values={"is_active": sp["is_active"]}, new_values={"is_active": new_status})
+    flash(f"Salesperson {'activated' if new_status else 'deactivated'}.", "success")
+    return redirect(url_for("masters_salespeople"))
+
+
+@app.route("/settings/masters/salespeople/<int:sid>/commission/add", methods=["POST"])
+@login_required
+@admin_required
+def masters_salespeople_commission_add(sid):
+    db = get_db()
+    commission_pct = request.form.get("commission_pct", "").strip()
+    effective_from = request.form.get("effective_from", "").strip()
+    if not commission_pct or not effective_from:
+        flash("Commission % and effective from date are required.", "error")
+        return redirect(url_for("masters_salespeople"))
+    try:
+        commission_pct = float(commission_pct)
+    except ValueError:
+        flash("Commission % must be a number.", "error")
+        return redirect(url_for("masters_salespeople"))
+    effective_to = request.form.get("effective_to", "").strip() or None
+    customer_id = request.form.get("customer_id", "").strip() or None
+    if customer_id:
+        try:
+            customer_id = int(customer_id)
+        except ValueError:
+            customer_id = None
+    notes = request.form.get("notes", "").strip() or None
+    ts = now_str()
+    cur = db.execute(
+        "INSERT INTO salesperson_commission_rates (salesperson_id, customer_id, commission_pct, effective_from, effective_to, notes, created_at) VALUES (?,?,?,?,?,?,?)",
+        (sid, customer_id, commission_pct, effective_from, effective_to, notes, ts),
+    )
+    db.commit()
+    log_audit("commission_rate_add", "salesperson_commission_rate", cur.lastrowid,
+              new_values={"salesperson_id": sid, "commission_pct": commission_pct})
+    flash("Commission rate added.", "success")
+    return redirect(url_for("masters_salespeople"))
+
+
+@app.route("/settings/masters/salespeople/<int:sid>/commission/<int:crid>/edit", methods=["POST"])
+@login_required
+@admin_required
+def masters_salespeople_commission_edit(sid, crid):
+    db = get_db()
+    rate = db.execute("SELECT * FROM salesperson_commission_rates WHERE id=? AND salesperson_id=?", (crid, sid)).fetchone()
+    if not rate:
+        flash("Commission rate not found.", "error")
+        return redirect(url_for("masters_salespeople"))
+    commission_pct = request.form.get("commission_pct", "").strip()
+    effective_from = request.form.get("effective_from", "").strip()
+    if not commission_pct or not effective_from:
+        flash("Commission % and effective from date are required.", "error")
+        return redirect(url_for("masters_salespeople"))
+    try:
+        commission_pct = float(commission_pct)
+    except ValueError:
+        flash("Commission % must be a number.", "error")
+        return redirect(url_for("masters_salespeople"))
+    effective_to = request.form.get("effective_to", "").strip() or None
+    customer_id = request.form.get("customer_id", "").strip() or None
+    if customer_id:
+        try:
+            customer_id = int(customer_id)
+        except ValueError:
+            customer_id = None
+    notes = request.form.get("notes", "").strip() or None
+    db.execute(
+        "UPDATE salesperson_commission_rates SET customer_id=?, commission_pct=?, effective_from=?, effective_to=?, notes=? WHERE id=?",
+        (customer_id, commission_pct, effective_from, effective_to, notes, crid),
+    )
+    db.commit()
+    log_audit("commission_rate_edit", "salesperson_commission_rate", crid,
+              new_values={"commission_pct": commission_pct})
+    flash("Commission rate updated.", "success")
+    return redirect(url_for("masters_salespeople"))
+
+
+@app.route("/settings/masters/salespeople/<int:sid>/commission/<int:crid>/delete", methods=["POST"])
+@login_required
+@admin_required
+def masters_salespeople_commission_delete(sid, crid):
+    db = get_db()
+    rate = db.execute("SELECT * FROM salesperson_commission_rates WHERE id=? AND salesperson_id=?", (crid, sid)).fetchone()
+    if not rate:
+        flash("Commission rate not found.", "error")
+        return redirect(url_for("masters_salespeople"))
+    db.execute("DELETE FROM salesperson_commission_rates WHERE id=?", (crid,))
+    db.commit()
+    log_audit("commission_rate_delete", "salesperson_commission_rate", crid)
+    flash("Commission rate deleted.", "success")
+    return redirect(url_for("masters_salespeople"))
+
+
+# ---------------------------------------------------------------------------
+# Product Reconciliation
+# ---------------------------------------------------------------------------
+
+@app.route("/reconcile/products")
+@login_required
+@admin_required
+def reconcile_products():
+    db = get_db()
+    search = request.args.get("search", "").strip()
+    status_filter = request.args.get("status", "all")
+    confidence_filter = request.args.get("confidence", "")
+
+    query = """
+        SELECT hpm.*,
+               pc.name as category_name, pc.material as category_material,
+               st.name as supply_type_name
+        FROM historical_product_mappings hpm
+        LEFT JOIN product_categories pc ON pc.id = hpm.product_category_id
+        LEFT JOIN supply_types st ON st.id = hpm.supply_type_id
+    """
+    conditions = []
+    params = []
+    if search:
+        conditions.append("hpm.original_name LIKE ?")
+        params.append(f"%{search}%")
+    if status_filter and status_filter != "all":
+        conditions.append("hpm.status = ?")
+        params.append(status_filter)
+    if confidence_filter:
+        conditions.append("hpm.suggestion_confidence = ?")
+        params.append(confidence_filter)
+    if conditions:
+        query += " WHERE " + " AND ".join(conditions)
+    query += " ORDER BY hpm.affected_lines DESC"
+    mappings = db.execute(query, params).fetchall()
+
+    # Summary stats
+    all_mappings = db.execute("SELECT status, review_required FROM historical_product_mappings").fetchall()
+    total_mappings = len(all_mappings)
+    approved_count = sum(1 for m in all_mappings if m["status"] == "approved")
+    pending_count = sum(1 for m in all_mappings if m["status"] == "pending")
+    review_required_count = sum(1 for m in all_mappings if m["review_required"] == 1)
+
+    # Before-state stats
+    before_stats = db.execute(
+        "SELECT COUNT(*) as total_lines, "
+        "SUM(CASE WHEN confirmed=1 THEN 1 ELSE 0 END) as confirmed_lines, "
+        "COALESCE(SUM(CASE WHEN confirmed=1 THEN rate*quantity ELSE 0 END), 0) as confirmed_value "
+        "FROM enquiry_items"
+    ).fetchone()
+
+    # Count how many lines would be updated by applying approved mappings
+    approved_mappings = db.execute(
+        "SELECT original_name FROM historical_product_mappings WHERE status='approved' AND product_category_id IS NOT NULL"
+    ).fetchall()
+    lines_to_update = 0
+    for m in approved_mappings:
+        cnt = db.execute(
+            "SELECT COUNT(*) FROM enquiry_items WHERE product_category=? AND product_category_id IS NULL",
+            (m["original_name"],)
+        ).fetchone()[0]
+        lines_to_update += cnt
+
+    product_categories = db.execute(
+        "SELECT * FROM product_categories WHERE is_active=1 ORDER BY material, sort_order, name"
+    ).fetchall()
+    supply_types = db.execute("SELECT * FROM supply_types WHERE is_active=1 ORDER BY name").fetchall()
+
+    return render_template(
+        "reconcile_products.html",
+        mappings=mappings,
+        total_mappings=total_mappings,
+        approved_count=approved_count,
+        pending_count=pending_count,
+        review_required_count=review_required_count,
+        before_stats=before_stats,
+        lines_to_update=lines_to_update,
+        approved_mappings_count=len(approved_mappings),
+        product_categories=product_categories,
+        supply_types=supply_types,
+        search=search,
+        status_filter=status_filter,
+        confidence_filter=confidence_filter,
+    )
+
+
+@app.route("/reconcile/products/refresh", methods=["POST"])
+@login_required
+@admin_required
+def reconcile_products_refresh():
+    db = get_db()
+    _refresh_historical_product_mappings(db)
+    # Re-generate suggestions for still-pending ones that have no product_category_id
+    pending = db.execute(
+        "SELECT id, original_name FROM historical_product_mappings WHERE status='pending'"
+    ).fetchall()
+    ts = now_str()
+    for m in pending:
+        pc_id, st_id, confidence = _suggest_product_mapping(m["original_name"], db)
+        review_required = 1 if confidence in ("low", "manual") else 0
+        db.execute(
+            "UPDATE historical_product_mappings SET product_category_id=?, supply_type_id=?, "
+            "suggestion_confidence=?, review_required=?, updated_at=? WHERE id=?",
+            (pc_id, st_id, confidence, review_required, ts, m["id"]),
+        )
+    db.commit()
+    flash("Product mappings refreshed.", "success")
+    return redirect(url_for("reconcile_products"))
+
+
+@app.route("/reconcile/products/update/<int:mid>", methods=["POST"])
+@login_required
+@admin_required
+def reconcile_products_update(mid):
+    db = get_db()
+    mapping = db.execute("SELECT * FROM historical_product_mappings WHERE id=?", (mid,)).fetchone()
+    if not mapping:
+        flash("Mapping not found.", "error")
+        return redirect(url_for("reconcile_products"))
+
+    pc_id = request.form.get("product_category_id", "").strip() or None
+    st_id = request.form.get("supply_type_id", "").strip() or None
+    status = request.form.get("status", "pending")
+    if status not in ("pending", "approved", "rejected"):
+        status = "pending"
+    if pc_id:
+        try:
+            pc_id = int(pc_id)
+        except ValueError:
+            pc_id = None
+    if st_id:
+        try:
+            st_id = int(st_id)
+        except ValueError:
+            st_id = None
+
+    reviewed_by = None
+    reviewed_at = None
+    if status == "approved":
+        user = get_current_user()
+        reviewed_by = user["name"] if user else None
+        reviewed_at = now_str()
+
+    ts = now_str()
+    db.execute(
+        "UPDATE historical_product_mappings SET product_category_id=?, supply_type_id=?, status=?, "
+        "reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=?",
+        (pc_id, st_id, status, reviewed_by, reviewed_at, ts, mid),
+    )
+    db.commit()
+    log_audit("mapping_update", "historical_product_mapping", mid,
+              new_values={"status": status, "product_category_id": pc_id, "supply_type_id": st_id})
+
+    # Try to redirect back preserving filters
+    referer = request.headers.get("Referer", "")
+    if "/reconcile/products" in referer:
+        return redirect(referer)
+    return redirect(url_for("reconcile_products"))
+
+
+@app.route("/reconcile/products/approve", methods=["POST"])
+@login_required
+@admin_required
+def reconcile_products_approve():
+    db = get_db()
+    user = get_current_user()
+    reviewed_by = user["name"] if user else None
+    reviewed_at = now_str()
+    ts = now_str()
+
+    bulk_all = request.form.get("bulk_approve_all") == "1"
+    if bulk_all:
+        rows = db.execute(
+            "SELECT id FROM historical_product_mappings WHERE status='pending' AND review_required=0 AND product_category_id IS NOT NULL"
+        ).fetchall()
+        ids = [r["id"] for r in rows]
+    else:
+        raw_ids = request.form.getlist("mapping_ids[]")
+        ids = []
+        for rid in raw_ids:
+            try:
+                ids.append(int(rid))
+            except ValueError:
+                pass
+
+    count = 0
+    for mid in ids:
+        db.execute(
+            "UPDATE historical_product_mappings SET status='approved', reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=?",
+            (reviewed_by, reviewed_at, ts, mid),
+        )
+        count += 1
+    db.commit()
+    log_audit("mapping_bulk_approve", "historical_product_mapping", None,
+              new_values={"count": count, "bulk": bulk_all})
+    flash(f"{count} mapping(s) approved.", "success")
+    return redirect(url_for("reconcile_products"))
+
+
+@app.route("/reconcile/products/apply", methods=["POST"])
+@login_required
+@admin_required
+def reconcile_products_apply():
+    db = get_db()
+
+    approved = db.execute(
+        "SELECT * FROM historical_product_mappings WHERE status='approved' AND product_category_id IS NOT NULL"
+    ).fetchall()
+    if not approved:
+        flash("No approved mappings to apply.", "error")
+        return redirect(url_for("reconcile_products"))
+
+    # Pre-verify: snapshot before state
+    before = db.execute(
+        "SELECT COUNT(*) as total, "
+        "COALESCE(SUM(CASE WHEN confirmed=1 THEN rate*quantity ELSE 0 END), 0) as confirmed_value "
+        "FROM enquiry_items"
+    ).fetchone()
+    before_total = before["total"]
+    before_value = before["confirmed_value"]
+
+    try:
+        lines_updated = 0
+        mappings_applied = 0
+        for m in approved:
+            result = db.execute(
+                "UPDATE enquiry_items SET product_category_id=?, supply_type_id=? "
+                "WHERE product_category=? AND product_category_id IS NULL",
+                (m["product_category_id"], m["supply_type_id"], m["original_name"]),
+            )
+            if result.rowcount > 0:
+                lines_updated += result.rowcount
+                mappings_applied += 1
+
+        # Post-verify
+        after = db.execute(
+            "SELECT COUNT(*) as total, "
+            "COALESCE(SUM(CASE WHEN confirmed=1 THEN rate*quantity ELSE 0 END), 0) as confirmed_value "
+            "FROM enquiry_items"
+        ).fetchone()
+        after_total = after["total"]
+        after_value = after["confirmed_value"]
+
+        if after_total != before_total:
+            db.rollback()
+            flash("Verification failed: row count changed. Changes rolled back.", "error")
+            return redirect(url_for("reconcile_products"))
+        if abs(after_value - before_value) > 0.01:
+            db.rollback()
+            flash("Verification failed: confirmed value changed. Changes rolled back.", "error")
+            return redirect(url_for("reconcile_products"))
+
+        db.commit()
+        log_audit("mapping_apply", "enquiry_items", None,
+                  old_values={"total_lines": before_total, "confirmed_value": round(before_value, 2)},
+                  new_values={"mappings_applied": mappings_applied, "lines_updated": lines_updated,
+                              "total_lines": after_total, "confirmed_value": round(after_value, 2)})
+        flash(f"Applied {mappings_applied} mapping(s) to {lines_updated} product line(s).", "success")
+    except Exception as exc:
+        db.rollback()
+        flash(f"Error applying mappings: {exc}. Changes rolled back.", "error")
+
+    return redirect(url_for("reconcile_products"))
+
+
+# ---------------------------------------------------------------------------
+# Customer Reconciliation
+# ---------------------------------------------------------------------------
+
+@app.route("/reconcile/customers")
+@login_required
+@admin_required
+def reconcile_customers():
+    db = get_db()
+    status_filter = request.args.get("status", "pending")
+    query = """
+        SELECT cms.*,
+               ca.company_name as customer_a_name,
+               cb.company_name as customer_b_name
+        FROM customer_merge_suggestions cms
+        JOIN customers ca ON ca.id = cms.customer_a_id
+        JOIN customers cb ON cb.id = cms.customer_b_id
+    """
+    if status_filter and status_filter != "all":
+        query += " WHERE cms.status = ?"
+        suggestions = db.execute(query, (status_filter,)).fetchall()
+    else:
+        suggestions = db.execute(query).fetchall()
+
+    # Enquiry counts
+    enq_counts = {
+        r["customer_id"]: r["cnt"]
+        for r in db.execute(
+            "SELECT customer_id, COUNT(*) cnt FROM enquiries WHERE customer_id IS NOT NULL GROUP BY customer_id"
+        ).fetchall()
+    }
+
+    approved_count = db.execute(
+        "SELECT COUNT(*) FROM customer_merge_suggestions WHERE status='approved'"
+    ).fetchone()[0]
+
+    return render_template(
+        "reconcile_customers.html",
+        suggestions=suggestions,
+        enq_counts=enq_counts,
+        approved_count=approved_count,
+        status_filter=status_filter,
+    )
+
+
+@app.route("/reconcile/customers/refresh", methods=["POST"])
+@login_required
+@admin_required
+def reconcile_customers_refresh():
+    db = get_db()
+    _generate_customer_merge_suggestions(db)
+    flash("Customer merge suggestions refreshed.", "success")
+    return redirect(url_for("reconcile_customers"))
+
+
+@app.route("/reconcile/customers/pair/<int:pid>/approve", methods=["POST"])
+@login_required
+@admin_required
+def reconcile_customers_approve(pid):
+    db = get_db()
+    suggestion = db.execute("SELECT * FROM customer_merge_suggestions WHERE id=?", (pid,)).fetchone()
+    if not suggestion:
+        flash("Suggestion not found.", "error")
+        return redirect(url_for("reconcile_customers"))
+    user = get_current_user()
+    db.execute(
+        "UPDATE customer_merge_suggestions SET status='approved', reviewed_by=?, reviewed_at=? WHERE id=?",
+        (user["name"] if user else None, now_str(), pid),
+    )
+    db.commit()
+    log_audit("customer_merge_approve", "customer_merge_suggestion", pid)
+    flash("Merge suggestion approved.", "success")
+    return redirect(url_for("reconcile_customers"))
+
+
+@app.route("/reconcile/customers/pair/<int:pid>/distinct", methods=["POST"])
+@login_required
+@admin_required
+def reconcile_customers_distinct(pid):
+    db = get_db()
+    suggestion = db.execute("SELECT * FROM customer_merge_suggestions WHERE id=?", (pid,)).fetchone()
+    if not suggestion:
+        flash("Suggestion not found.", "error")
+        return redirect(url_for("reconcile_customers"))
+    user = get_current_user()
+    db.execute(
+        "UPDATE customer_merge_suggestions SET status='distinct', reviewed_by=?, reviewed_at=? WHERE id=?",
+        (user["name"] if user else None, now_str(), pid),
+    )
+    db.commit()
+    log_audit("customer_merge_distinct", "customer_merge_suggestion", pid)
+    flash("Marked as distinct customers.", "success")
+    return redirect(url_for("reconcile_customers"))
+
+
+@app.route("/reconcile/customers/apply", methods=["POST"])
+@login_required
+@admin_required
+def reconcile_customers_apply():
+    db = get_db()
+    approved = db.execute(
+        "SELECT * FROM customer_merge_suggestions WHERE status='approved'"
+    ).fetchall()
+    if not approved:
+        flash("No approved merges to apply.", "error")
+        return redirect(url_for("reconcile_customers"))
+
+    merged_count = 0
+    for s in approved:
+        a_id = s["customer_a_id"]
+        b_id = s["customer_b_id"]
+        # Get customer_a name
+        customer_a = db.execute("SELECT * FROM customers WHERE id=?", (a_id,)).fetchone()
+        if not customer_a:
+            continue
+        # Add customer_a's company_name as alias on customer_b (if not already)
+        existing_alias = db.execute(
+            "SELECT id FROM customer_aliases WHERE customer_id=? AND alias=? COLLATE NOCASE",
+            (b_id, customer_a["company_name"]),
+        ).fetchone()
+        if not existing_alias:
+            try:
+                db.execute(
+                    "INSERT INTO customer_aliases (customer_id, alias) VALUES (?,?)",
+                    (b_id, customer_a["company_name"]),
+                )
+            except Exception:
+                pass
+        # Re-link enquiries from a to b
+        db.execute(
+            "UPDATE enquiries SET customer_id=? WHERE customer_id=?", (b_id, a_id)
+        )
+        # Deactivate customer_a
+        db.execute(
+            "UPDATE customers SET is_active=0, updated_at=? WHERE id=?", (now_str(), a_id)
+        )
+        log_audit("customer_merge_apply", "customer", a_id,
+                  new_values={"merged_into": b_id})
+        merged_count += 1
+
+    db.commit()
+    flash(f"Applied {merged_count} merge(s).", "success")
+    return redirect(url_for("reconcile_customers"))
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ master.label_plural }}</h1>
+
+<div class="two-panel">
+  <div class="panel-main">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Name</th>
+          {% if master.has_unit %}<th>Unit</th>{% endif %}
+          <th>Status</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>{{ row.name }}</td>
+        {% if master.has_unit %}<td>{{ row.unit or '—' }}</td>{% endif %}
+        <td>
+          {% if row.is_active %}<span class="badge badge-success">Active</span>
+          {% else %}<span class="badge badge-muted">Inactive</span>{% endif %}
+        </td>
+        <td>
+          <form method="POST" action="{{ url_for('simple_master_toggle', master=master_key, rid=row.id) }}" style="display:inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn btn-small">{{ 'Deactivate' if row.is_active else 'Activate' }}</button>
+          </form>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="{{ 4 if master.has_unit else 3 }}" class="muted">No {{ master.label_plural|lower }} yet.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="panel-side">
+    <h2>Add {{ master.label }}</h2>
+    <form method="POST" action="{{ url_for('simple_master_add', master=master_key) }}" class="stacked-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Name * <input type="text" name="name" required></label>
+      {% if master.has_unit %}
+      <label>Unit <input type="text" name="unit" placeholder="e.g. Kg, Litres"></label>
+      {% endif %}
+      <button type="submit" class="btn btn-primary">Add {{ master.label }}</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

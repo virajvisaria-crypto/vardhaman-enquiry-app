@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ customer.company_name }}</h1>
+<a href="{{ url_for('masters_customers') }}">&larr; Back to Customers</a>
+
+<div class="two-panel" style="margin-top:16px">
+  <div class="panel-main">
+    <section>
+      <h2>Details</h2>
+      <form method="POST" action="{{ url_for('masters_customers_edit', cid=customer.id) }}" class="stacked-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Company Name * <input type="text" name="company_name" value="{{ customer.company_name }}" required></label>
+        <label>Industry
+          <select name="industry_id">
+            <option value="">-- none --</option>
+            {% for ind in industries %}
+            <option value="{{ ind.id }}" {% if ind.id == customer.industry_id %}selected{% endif %}>{{ ind.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Contact Person <input type="text" name="contact_person" value="{{ customer.contact_person or '' }}"></label>
+        <label>Phone <input type="tel" name="phone" value="{{ customer.phone or '' }}"></label>
+        <label>Email <input type="email" name="email" value="{{ customer.email or '' }}"></label>
+        <div class="form-row">
+          <button type="submit" class="btn btn-primary">Save Changes</button>
+          <form method="POST" action="{{ url_for('masters_customers_toggle', cid=customer.id) }}" style="display:inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn">{{ 'Deactivate' if customer.is_active else 'Activate' }}</button>
+          </form>
+        </div>
+      </form>
+    </section>
+
+    <section style="margin-top:24px">
+      <h2>Aliases</h2>
+      {% if aliases %}
+      <ul>
+        {% for a in aliases %}
+        <li>{{ a.alias }}
+          <form method="POST" action="{{ url_for('masters_customers_alias_delete', cid=customer.id, aid=a.id) }}" style="display:inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn-link danger">&times; Remove</button>
+          </form>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="muted">No aliases.</p>{% endif %}
+      <form method="POST" action="{{ url_for('masters_customers_alias_add', cid=customer.id) }}" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="text" name="alias" placeholder="New alias...">
+        <button type="submit" class="btn btn-small">Add Alias</button>
+      </form>
+    </section>
+  </div>
+
+  <div class="panel-side">
+    <section>
+      <h2>Summary</h2>
+      <p>Industry: {{ customer.industry_name or '-' }}</p>
+      <p>Status: {% if customer.is_active %}<span class="badge badge-success">Active</span>{% else %}<span class="badge badge-muted">Inactive</span>{% endif %}</p>
+      <p>Linked Enquiries: {{ enquiries|length }}</p>
+      <p>Confirmed Lines: {{ confirmed_items|length }}</p>
+      <p>Total Confirmed Value: Rs. {{ confirmed_value|inr }}</p>
+    </section>
+  </div>
+</div>
+
+{% if enquiries %}
+<section style="margin-top:24px">
+  <h2>Enquiry History</h2>
+  <table class="data-table">
+    <thead><tr><th>Date</th><th>Partner</th><th>Customer Name</th><th>Company</th></tr></thead>
+    <tbody>
+    {% for e in enquiries %}
+    <tr>
+      <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}">{{ e.enquiry_date|fdate }}</a></td>
+      <td>{{ e.partner_name }}</td>
+      <td>{{ e.customer_name }}</td>
+      <td>{{ e.company_name or '-' }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+{% endblock %}

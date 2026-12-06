@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Product Categories</h1>
+
+{% set materials_order = ['PU', 'Cast Nylon', 'UHMWPE', 'Other Products', 'Non-product'] %}
+{% set by_material = {} %}
+{% for cat in categories %}
+  {% if cat.material not in by_material %}{% set _ = by_material.update({cat.material: []}) %}{% endif %}
+  {% set _ = by_material[cat.material].append(cat) %}
+{% endfor %}
+
+<div class="two-panel">
+  <div class="panel-main">
+    {% for material in materials_order %}
+    {% if by_material.get(material) %}
+    <h2>{{ material }}</h2>
+    <table class="data-table">
+      <thead><tr><th>Name</th><th>Sort</th><th>Status</th><th>Actions</th></tr></thead>
+      <tbody>
+      {% for cat in by_material[material] %}
+      <tr>
+        <td>
+          <strong>{{ cat.name }}</strong>
+          {% set cat_aliases = aliases|selectattr('product_category_id', 'equalto', cat.id)|list %}
+          {% if cat_aliases %}
+          <div class="aliases small muted">
+            Aliases: {% for a in cat_aliases %}
+              <span class="alias-tag">{{ a.alias }}
+                <form method="POST" action="{{ url_for('masters_products_alias_delete', cid=cat.id, aid=a.id) }}" style="display:inline">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <button type="submit" class="btn-link danger" title="Remove alias">&times;</button>
+                </form>
+              </span>{% if not loop.last %}, {% endif %}
+            {% endfor %}
+          </div>
+          {% endif %}
+          {% if cat.is_active %}
+          <form method="POST" action="{{ url_for('masters_products_alias_add', cid=cat.id) }}" class="inline-form" style="margin-top:4px">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="text" name="alias" placeholder="Add alias..." class="input-sm">
+            <button type="submit" class="btn btn-small">Add</button>
+          </form>
+          {% endif %}
+        </td>
+        <td>{{ cat.sort_order }}</td>
+        <td>
+          {% if cat.is_active %}
+          <span class="badge badge-success">Active</span>
+          {% else %}
+          <span class="badge badge-muted">Inactive</span>
+          {% endif %}
+        </td>
+        <td>
+          <button onclick="showEditForm({{ cat.id }})" class="btn btn-small">Edit</button>
+          <form method="POST" action="{{ url_for('masters_products_toggle', cid=cat.id) }}" style="display:inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn btn-small">{{ 'Deactivate' if cat.is_active else 'Activate' }}</button>
+          </form>
+          <div id="edit-form-{{ cat.id }}" style="display:none; margin-top:8px;">
+            <form method="POST" action="{{ url_for('masters_products_edit', cid=cat.id) }}" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="text" name="name" value="{{ cat.name }}" required class="input-sm">
+              <select name="material" class="input-sm">
+                {% for m in ['PU','Cast Nylon','UHMWPE','Other Products','Non-product'] %}
+                <option value="{{ m }}" {% if m == cat.material %}selected{% endif %}>{{ m }}</option>
+                {% endfor %}
+              </select>
+              <input type="number" name="sort_order" value="{{ cat.sort_order }}" class="input-sm" style="width:60px">
+              <button type="submit" class="btn btn-small btn-primary">Save</button>
+              <button type="button" onclick="hideEditForm({{ cat.id }})" class="btn btn-small">Cancel</button>
+            </form>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    {% endfor %}
+  </div>
+
+  <div class="panel-side">
+    <h2>Add Product Category</h2>
+    <form method="POST" action="{{ url_for('masters_products_add') }}" class="stacked-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Name *
+        <input type="text" name="name" required>
+      </label>
+      <label>Material *
+        <select name="material">
+          {% for m in ['PU','Cast Nylon','UHMWPE','Other Products','Non-product'] %}
+          <option value="{{ m }}">{{ m }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Sort Order
+        <input type="number" name="sort_order" value="100">
+      </label>
+      <button type="submit" class="btn btn-primary">Add Category</button>
+    </form>
+
+    <hr>
+    <h2>Supply Types</h2>
+    <table class="data-table">
+      <thead><tr><th>Name</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+      {% for st in supply_types %}
+      <tr>
+        <td>{{ st.name }}</td>
+        <td>
+          {% if st.is_active %}<span class="badge badge-success">Active</span>
+          {% else %}<span class="badge badge-muted">Inactive</span>{% endif %}
+        </td>
+        <td>
+          <form method="POST" action="{{ url_for('masters_supply_types_toggle', sid=st.id) }}" style="display:inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn btn-small">{{ 'Deactivate' if st.is_active else 'Activate' }}</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <form method="POST" action="{{ url_for('masters_supply_types_add') }}" class="inline-form" style="margin-top:8px">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="text" name="name" placeholder="New supply type..." class="input-sm">
+      <button type="submit" class="btn btn-small btn-primary">Add</button>
+    </form>
+  </div>
+</div>
+
+<script>
+function showEditForm(id) {
+  document.getElementById('edit-form-' + id).style.display = '';
+}
+function hideEditForm(id) {
+  document.getElementById('edit-form-' + id).style.display = 'none';
+}
+</script>
+{% endblock %}

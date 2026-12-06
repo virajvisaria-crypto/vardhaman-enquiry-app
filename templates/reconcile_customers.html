@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Customer Reconciliation</h1>
+
+<div class="toolbar" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px; align-items:center;">
+  <form method="GET" action="{{ url_for('reconcile_customers') }}" class="inline-form">
+    <select name="status">
+      <option value="all" {% if status_filter == 'all' %}selected{% endif %}>All</option>
+      <option value="pending" {% if status_filter == 'pending' %}selected{% endif %}>Pending</option>
+      <option value="approved" {% if status_filter == 'approved' %}selected{% endif %}>Approved</option>
+      <option value="distinct" {% if status_filter == 'distinct' %}selected{% endif %}>Distinct</option>
+    </select>
+    <button type="submit" class="btn">Filter</button>
+  </form>
+
+  <form method="POST" action="{{ url_for('reconcile_customers_refresh') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn">Refresh Suggestions</button>
+  </form>
+
+  <form method="POST" action="{{ url_for('reconcile_customers_apply') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn btn-primary" {% if approved_count == 0 %}disabled{% endif %}>
+      Apply {{ approved_count }} Approved Merge(s)
+    </button>
+  </form>
+</div>
+
+{% if suggestions %}
+<table class="data-table">
+  <thead>
+    <tr>
+      <th>Customer A</th>
+      <th>Customer B</th>
+      <th>Similarity</th>
+      <th>Status</th>
+      <th>Actions</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for s in suggestions %}
+  <tr>
+    <td>
+      {{ s.customer_a_name }}
+      {% if enq_counts.get(s.customer_a_id) %}
+      <span class="muted small">({{ enq_counts[s.customer_a_id] }} enquiries)</span>
+      {% endif %}
+    </td>
+    <td>
+      {{ s.customer_b_name }}
+      {% if enq_counts.get(s.customer_b_id) %}
+      <span class="muted small">({{ enq_counts[s.customer_b_id] }} enquiries)</span>
+      {% endif %}
+    </td>
+    <td>{{ "%.0f%%"|format(s.similarity_score * 100) if s.similarity_score else '—' }}</td>
+    <td>
+      {% if s.status == 'approved' %}<span class="badge badge-success">Approved</span>
+      {% elif s.status == 'distinct' %}<span class="badge badge-muted">Distinct</span>
+      {% else %}<span class="badge badge-warning">Pending</span>{% endif %}
+    </td>
+    <td>
+      {% if s.status == 'pending' %}
+      <form method="POST" action="{{ url_for('reconcile_customers_approve', pid=s.id) }}" style="display:inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-small btn-primary">Approve Merge</button>
+      </form>
+      <form method="POST" action="{{ url_for('reconcile_customers_distinct', pid=s.id) }}" style="display:inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-small">Mark Distinct</button>
+      </form>
+      {% endif %}
+      {% if s.reviewed_by %}
+      <span class="muted small">by {{ s.reviewed_by }}</span>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">No merge suggestions found for the current filter.</p>
+{% endif %}
+{% endblock %}
