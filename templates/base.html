@@ -18,6 +18,7 @@
       <a href="{{ url_for('enquiries') }}" class="{{ 'active' if request.path.startswith('/enquiries') or request.path == '/' else '' }}">Enquiries</a>
       <a href="{{ url_for('orders_page') }}" class="{{ 'active' if request.path.startswith('/orders') else '' }}">Orders</a>
       <a href="{{ url_for('dashboard') }}" class="{{ 'active' if request.path.startswith('/dashboard') else '' }}">Dashboard</a>
+      <a href="{{ url_for('followups_page') }}" class="{{ 'active' if request.path.startswith('/followups') else '' }}">Follow-ups</a>
       {% if current_user.is_admin %}
       <a href="{{ url_for('settings_page') }}" class="{{ 'active' if request.path == url_for('settings_page') else '' }}">Settings</a>
       <a href="{{ url_for('masters_customers') }}" class="{{ 'active' if request.path.startswith('/masters/customers') else '' }}">Customers</a>
@@ -25,12 +26,16 @@
       <a href="{{ url_for('masters_salespeople') }}" class="{{ 'active' if request.path == url_for('masters_salespeople') else '' }}">Salespeople</a>
       <a href="{{ url_for('reconcile_products') }}" class="{{ 'active' if request.path.startswith('/reconcile/products') else '' }}">Reconcile Products</a>
       <a href="{{ url_for('reconcile_customers') }}" class="{{ 'active' if request.path.startswith('/reconcile/customers') else '' }}">Reconcile Customers</a>
+      <a href="{{ url_for('reconcile_enquiries') }}" class="{{ 'active' if request.path.startswith('/reconcile/enquiries') else '' }}">Reconcile Enquiries</a>
       {% endif %}
     </nav>
     <div class="user-info">
       <span>{{ current_user.name }}{% if current_user.is_admin %} (admin){% endif %}</span>
       <a href="{{ url_for('account_password') }}" class="logout-link">Account</a>
-      <a href="{{ url_for('logout') }}" class="logout-link">Log out</a>
+      <form method="POST" action="{{ url_for('logout') }}" style="display:inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="logout-link btn-plain">Log out</button>
+      </form>
     </div>
   </header>
   {% endif %}

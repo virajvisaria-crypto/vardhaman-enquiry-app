@@ -1,7 +1,9 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="page-header">
-  <h1>{{ enquiry.customer_name }}</h1>
+  <h1>{{ enquiry.customer_name }}
+    <span class="status-badge status-{{ enquiry.status or 'qualified' }}">{{ status_label }}</span>
+  </h1>
   <div class="header-actions">
     <a href="{{ url_for('enquiry_edit', eid=enquiry.id) }}" class="btn">Edit</a>
     <a href="{{ url_for('enquiry_quote', eid=enquiry.id) }}" class="btn btn-primary">Generate Quote</a>
@@ -20,10 +22,201 @@
   <div><span class="label">Company</span>{{ enquiry.company_name or '-' }}</div>
   <div><span class="label">Phone</span>{{ enquiry.phone }}</div>
   <div><span class="label">Email</span>{{ enquiry.email or '-' }}</div>
+  <div><span class="label">Enquiry Date</span>{{ enquiry.enquiry_date|fdate }}</div>
   <div><span class="label">Delivery date</span>{{ enquiry.delivery_date|fdate }}</div>
   <div><span class="label">Partner accountable</span>{{ enquiry.partner_name }}</div>
+  {% if enquiry.payment_terms %}<div><span class="label">Payment terms</span>{{ enquiry.payment_terms }}</div>{% endif %}
+  {% if enquiry.next_followup_date %}<div><span class="label">Next follow-up</span>{{ enquiry.next_followup_date|fdate }}</div>{% endif %}
+  {% if enquiry.postponed_until %}<div><span class="label">Postponed until</span>{{ enquiry.postponed_until|fdate }}</div>{% endif %}
 </div>
 
+{# --- Quick Action Buttons --- #}
+<div class="card" style="margin:1rem 0">
+  <h3 style="margin:0 0 0.75rem">Quick Actions</h3>
+  <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+
+    {% set status = enquiry.status or 'qualified' %}
+
+    {# Mark Sent #}
+    {% if status in ('qualified', 'follow_up', 'quotation_sent') %}
+    <button class="btn btn-sm" onclick="togglePanel('panel-mark-sent')">Mark Sent</button>
+    {% endif %}
+
+    {# Record Follow-up #}
+    {% if status in ('quotation_sent', 'follow_up', 'qualified') %}
+    <button class="btn btn-sm btn-secondary" onclick="togglePanel('panel-followup')">Record Follow-up</button>
+    {% endif %}
+
+    {# Postpone #}
+    {% if status not in ('lost', 'confirmed') %}
+    <button class="btn btn-sm btn-secondary" onclick="togglePanel('panel-postpone')">Postpone</button>
+    {% endif %}
+
+    {# Mark Lost #}
+    {% if status not in ('lost', 'confirmed') %}
+    <button class="btn btn-sm btn-danger" onclick="togglePanel('panel-lost')">Mark Lost</button>
+    {% endif %}
+
+    {# Reopen #}
+    {% if status in ('lost', 'postponed') %}
+    <form method="POST" action="{{ url_for('enquiry_action', eid=enquiry.id) }}" style="display:inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="reopen">
+      <button type="submit" class="btn btn-sm">Reopen</button>
+    </form>
+    {% endif %}
+
+    {# Save Quotation #}
+    <button class="btn btn-sm btn-primary" onclick="togglePanel('panel-save-quotation')">Save Quotation Version</button>
+
+    {# Confirm Order #}
+    {% if status not in ('lost',) %}
+    <button class="btn btn-sm" onclick="togglePanel('panel-confirm-order')" id="confirm">Confirm Order</button>
+    {% endif %}
+  </div>
+
+  {# Mark Sent panel #}
+  <div id="panel-mark-sent" class="action-panel" style="display:none">
+    <form method="POST" action="{{ url_for('enquiry_action', eid=enquiry.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="mark_sent">
+      <label>Sent date: <input type="date" name="sent_date"></label>
+      <button type="submit" class="btn btn-sm">Confirm</button>
+    </form>
+  </div>
+
+  {# Follow-up panel #}
+  <div id="panel-followup" class="action-panel" style="display:none">
+    <form method="POST" action="{{ url_for('enquiry_action', eid=enquiry.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="record_followup">
+      <label>Outcome:
+        <select name="outcome">
+          <option value="noted">Noted</option>
+          <option value="no_response">No response</option>
+          <option value="interested">Interested</option>
+          <option value="deferred">Deferred</option>
+          <option value="converted">Converted</option>
+          <option value="postponed">Postponed</option>
+        </select>
+      </label>
+      <label>Notes: <input type="text" name="notes" style="width:200px"></label>
+      <label>Next follow-up: <input type="date" name="next_followup_date"></label>
+      <button type="submit" class="btn btn-sm">Save</button>
+    </form>
+  </div>
+
+  {# Postpone panel #}
+  <div id="panel-postpone" class="action-panel" style="display:none">
+    <form method="POST" action="{{ url_for('enquiry_action', eid=enquiry.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="postpone">
+      <label>Postponed until (required): <input type="date" name="postponed_until" required></label>
+      <label>Notes: <input type="text" name="notes" style="width:200px"></label>
+      <button type="submit" class="btn btn-sm">Postpone</button>
+    </form>
+  </div>
+
+  {# Mark Lost panel #}
+  <div id="panel-lost" class="action-panel" style="display:none">
+    <form method="POST" action="{{ url_for('enquiry_action', eid=enquiry.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="mark_lost">
+      <label>Lost reason:
+        <select name="lost_reason_id" required>
+          <option value="">-- Select --</option>
+          {% for lr in lost_reasons %}
+          <option value="{{ lr.id }}">{{ lr.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Details (for Other): <input type="text" name="lost_reason_text" style="width:200px"></label>
+      <button type="submit" class="btn btn-sm btn-danger">Mark Lost</button>
+    </form>
+  </div>
+
+  {# Save Quotation panel #}
+  <div id="panel-save-quotation" class="action-panel" style="display:none">
+    <form method="POST" action="{{ url_for('enquiry_quotation_save', eid=enquiry.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Payment terms: <input type="text" name="payment_terms" value="{{ enquiry.payment_terms or '' }}" style="width:200px"></label>
+      <label>Delivery date: <input type="date" name="delivery_date" value="{{ enquiry.delivery_date or '' }}"></label>
+      <label>Notes: <input type="text" name="notes" style="width:200px"></label>
+      <button type="submit" class="btn btn-sm btn-primary">Save Quotation</button>
+    </form>
+  </div>
+
+  {# Confirm Order panel #}
+  <div id="panel-confirm-order" class="action-panel" style="display:none">
+    <form method="POST" action="{{ url_for('enquiry_confirm_order', eid=enquiry.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Payment terms: <input type="text" name="payment_terms" value="{{ enquiry.payment_terms or '' }}" style="width:200px"></label>
+      <table style="margin-top:0.5rem;font-size:0.9em">
+        <thead><tr><th>Product</th><th>Quoted Qty</th><th>Confirm Qty</th><th>Delivery Date</th></tr></thead>
+        <tbody>
+          {% for entry in items %}
+          {% set item = entry.item %}
+          <tr>
+            <td>{{ item.product_category or 'Product' }}</td>
+            <td>{{ item.quantity }}</td>
+            <td><input type="number" name="confirm_item_{{ item.id }}_qty" min="0" max="{{ item.quantity }}" step="any"
+                        value="{{ '0' if item.confirmed else item.quantity }}"
+                        {{ 'disabled' if item.confirmed }}></td>
+            <td><input type="date" name="confirm_item_{{ item.id }}_delivery_date"
+                        value="{{ item.item_delivery_date or enquiry.delivery_date or '' }}"></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <button type="submit" class="btn btn-sm btn-primary" style="margin-top:0.5rem">Confirm Order</button>
+    </form>
+  </div>
+</div>
+
+{# --- Quotations section --- #}
+{% if quotations %}
+<div class="card" style="margin-bottom:1rem">
+  <h3 style="margin:0 0 0.75rem">Quotation History</h3>
+  <table class="data-table">
+    <thead><tr><th>Version</th><th>Status</th><th>Date</th><th>By</th><th>Total</th><th></th></tr></thead>
+    <tbody>
+      {% for q in quotations %}
+      <tr>
+        <td>v{{ q.version }}</td>
+        <td><span class="status-badge status-{{ q.status }}">{{ q.status }}</span></td>
+        <td>{{ q.created_at[:10]|fdate }}</td>
+        <td>{{ q.created_by_name or '-' }}</td>
+        <td>Rs. {{ q.total_value|inr }}</td>
+        <td><a href="{{ url_for('enquiry_quotation_view', eid=enquiry.id, qid=q.id) }}" class="btn btn-sm">View</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{# --- Follow-up History --- #}
+{% if followups %}
+<div class="card" style="margin-bottom:1rem">
+  <h3 style="margin:0 0 0.75rem">Follow-up History</h3>
+  <table class="data-table">
+    <thead><tr><th>Date</th><th>Outcome</th><th>Notes</th><th>Next</th><th>By</th></tr></thead>
+    <tbody>
+      {% for fu in followups %}
+      <tr>
+        <td>{{ fu.followup_date|fdate }}</td>
+        <td>{{ fu.outcome or '-' }}</td>
+        <td>{{ fu.notes or '-' }}</td>
+        <td>{{ fu.next_followup_date|fdate if fu.next_followup_date else '-' }}</td>
+        <td>{{ fu.user_name or '-' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{# --- Products --- #}
 {% if items|selectattr('item.confirmed')|list %}
 <h2>Order details</h2>
 <p class="section-hint">One tax invoice for the whole order.</p>
@@ -48,8 +241,10 @@
   <div class="item-block-header">
     <span class="item-block-title">{{ item.product_category or 'Product' }}{% if item.quantity and item.rate %}: {{ item.quantity|inr }} {{ (item.rate_unit or '')|replace('per ', '') }} &times; Rs. {{ item.rate|inr }}{% endif %}</span>
     {% if entry.stage %}<span class="tag tag-stage-{{ entry.stage }}">{{ entry.stage|capitalize }}</span>{% endif %}
+    {% if item.confirmed %}<span class="tag" style="background:#d1e7dd;color:#0a3622">Confirmed{% if item.confirmed_qty %} ({{ item.confirmed_qty }}){% endif %}</span>{% endif %}
   </div>
   {% if item.specs %}<p class="muted small">{{ item.specs }}</p>{% endif %}
+  {% if item.item_delivery_date %}<p class="muted small">Delivery: {{ item.item_delivery_date|fdate }}</p>{% endif %}
 
   <form method="POST" action="{{ url_for('item_order_update', eid=enquiry.id, item_id=item.id) }}" class="order-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -75,11 +270,115 @@
     </label>
     <button type="submit" class="btn btn-small btn-primary">Update this product</button>
   </form>
+
+  {# Dispatch records #}
+  {% if item.confirmed %}
+  <div style="margin-top:0.75rem">
+    <strong>Dispatches</strong>
+    {% set disp_list = dispatch_map.get(item.id, []) %}
+    {% if disp_list %}
+    <table class="data-table" style="font-size:0.85em">
+      <thead><tr><th>Date</th><th>Qty</th><th>Ref</th><th>Notes</th><th></th></tr></thead>
+      <tbody>
+        {% for d in disp_list %}
+        <tr>
+          <td>{{ d.dispatch_date|fdate }}</td>
+          <td>{{ d.quantity }}</td>
+          <td>{{ d.dispatch_ref or '-' }}</td>
+          <td>{{ d.notes or '-' }}</td>
+          <td>
+            {% if current_user and current_user.is_admin %}
+            <form method="POST" action="{{ url_for('enquiry_dispatch_delete', eid=enquiry.id, did=d.id) }}"
+                  onsubmit="return confirm('Delete this dispatch record?')">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="btn btn-sm btn-danger">Delete</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="muted small">No dispatches recorded.</p>
+    {% endif %}
+    <form method="POST" action="{{ url_for('enquiry_dispatch_add', eid=enquiry.id) }}" style="margin-top:0.5rem">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="item_id" value="{{ item.id }}">
+      <label>Date: <input type="date" name="dispatch_date"></label>
+      <label>Qty: <input type="number" name="quantity" step="any" min="0.01" style="width:80px"></label>
+      <label>Ref: <input type="text" name="dispatch_ref" style="width:100px"></label>
+      <button type="submit" class="btn btn-sm">Record Dispatch</button>
+    </form>
+  </div>
+  {% endif %}
 </div>
 {% endfor %}
 
 <p class="muted small">
-  Ticking a later stage automatically fills in the earlier ones for that product.
-  Each product moves through its own stages independently, use the Orders page to move the whole order together instead.
+  Each product flag is set independently. Use the Orders page to advance the whole order together.
+  Note: the automatic cascade (ticking a later stage filling earlier ones) has been removed in Phase 3.
+  Historical data retains its previously-cascaded values.
 </p>
+
+{# --- Invoices --- #}
+<div class="card" style="margin:1rem 0">
+  <h3 style="margin:0 0 0.75rem">Invoices</h3>
+  {% if invoices_list %}
+  <table class="data-table" style="font-size:0.9em">
+    <thead><tr><th>Invoice #</th><th>Date</th><th>Amount</th><th>Terms</th><th>Notes</th><th>Legacy</th></tr></thead>
+    <tbody>
+      {% for inv in invoices_list %}
+      <tr>
+        <td>{{ inv.invoice_number or '-' }}</td>
+        <td>{{ inv.invoice_date|fdate if inv.invoice_date else '-' }}</td>
+        <td>{% if inv.invoice_amount %}Rs. {{ inv.invoice_amount|inr }}{% else %}-{% endif %}</td>
+        <td>{{ inv.payment_terms or '-' }}</td>
+        <td>{{ inv.notes or '-' }}</td>
+        <td>{{ 'Yes' if inv.is_legacy else 'No' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted small">No invoices recorded.</p>
+  {% endif %}
+
+  <details style="margin-top:0.75rem">
+    <summary class="btn btn-sm">Add Invoice</summary>
+    <form method="POST" action="{{ url_for('enquiry_invoices_add', eid=enquiry.id) }}" style="margin-top:0.5rem">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+        <label>Invoice #: <input type="text" name="invoice_number" style="width:120px"></label>
+        <label>Date: <input type="date" name="invoice_date"></label>
+        <label>Amount: <input type="number" name="invoice_amount" step="0.01" style="width:120px"></label>
+        <label>Terms: <input type="text" name="payment_terms" style="width:120px"></label>
+        <label>Notes: <input type="text" name="notes" style="width:150px"></label>
+        <button type="submit" class="btn btn-sm btn-primary">Add</button>
+      </div>
+    </form>
+  </details>
+</div>
+
+<style>
+.status-badge { padding: 2px 8px; border-radius: 999px; font-size: 0.85em; font-weight: 600; }
+.status-qualified,.status- { background: #e8f4fd; color: #0a6ebd; }
+.status-quotation_sent { background: #fff3cd; color: #856404; }
+.status-follow_up { background: #d1ecf1; color: #0c5460; }
+.status-postponed { background: #f8d7da; color: #842029; }
+.status-lost { background: #f5c2c7; color: #58151c; }
+.status-confirmed { background: #d1e7dd; color: #0a3622; }
+.status-partially_confirmed { background: #cfe2ff; color: #084298; }
+.status-draft { background: #e2e3e5; color: #383d41; }
+.status-sent { background: #d1ecf1; color: #0c5460; }
+.action-panel { margin-top: 0.75rem; padding: 0.75rem; background: #f8f9fa; border-radius: 6px; display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center; }
+.action-panel label { display:inline-flex; gap:0.25rem; align-items:center; }
+</style>
+
+<script>
+function togglePanel(id) {
+  const el = document.getElementById(id);
+  if (el) el.style.display = el.style.display === 'none' ? 'flex' : 'none';
+}
+</script>
 {% endblock %}

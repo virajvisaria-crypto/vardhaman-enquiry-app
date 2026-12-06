@@ -37,11 +37,26 @@
 
   <h2>Payment terms</h2>
   <div class="form-row">
-    <label>Advance percentage
+    <label>Advance percentage (quotes)
       <input type="number" step="1" min="0" max="100" name="advance_percent" value="{{ settings.advance_percent }}">
     </label>
     <label>Balance due (days after delivery)
       <input type="number" step="1" min="0" name="balance_days" value="{{ settings.balance_days }}">
+    </label>
+  </div>
+
+  <h2>Phase 3: Workflow defaults</h2>
+  <div class="form-row">
+    <label>Default advance % (new enquiries)
+      <input type="number" step="1" min="0" max="100" name="default_advance_pct" value="{{ settings.default_advance_pct }}">
+      <span class="muted small">0 = no advance required by default</span>
+    </label>
+    <label>Default credit days
+      <input type="number" step="1" min="0" name="default_credit_days" value="{{ settings.default_credit_days }}">
+    </label>
+    <label>Follow-up working days after sending quote
+      <input type="number" step="1" min="1" name="followup_days_after_sent" value="{{ settings.followup_days_after_sent }}">
+      <span class="muted small">Working days Mon–Fri (holidays not modelled)</span>
     </label>
   </div>
 

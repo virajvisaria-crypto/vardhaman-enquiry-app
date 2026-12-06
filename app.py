@@ -63,6 +63,10 @@ DEFAULT_SETTINGS = {
     "bank_name": "",
     "advance_percent": "25",
     "balance_days": "30",
+    # Phase 3 defaults
+    "followup_days_after_sent": "3",
+    "default_advance_pct": "0",
+    "default_credit_days": "30",
 }
 
 
@@ -556,6 +560,229 @@ def _migration_010_link_enquiries_to_customer_master(db):
         db.execute("ALTER TABLE enquiries ADD COLUMN customer_id INTEGER REFERENCES customers(id)")
 
 
+# ---------------------------------------------------------------------------
+# Phase 3 migrations (11-18)
+# ---------------------------------------------------------------------------
+
+def _migration_011_enquiry_workflow_fields(db):
+    """Add workflow fields to enquiries table."""
+    cols = {r["name"] for r in db.execute("PRAGMA table_info(enquiries)")}
+    additions = [
+        ("status", "TEXT DEFAULT 'qualified'"),
+        ("enquiry_source_id", "INTEGER REFERENCES enquiry_sources(id)"),
+        ("salesperson_id", "INTEGER REFERENCES salespersons(id)"),
+        ("lost_reason_id", "INTEGER REFERENCES lost_reasons(id)"),
+        ("lost_reason_text", "TEXT"),
+        ("postponed_until", "TEXT"),
+        ("next_followup_date", "TEXT"),
+        ("is_legacy", "INTEGER DEFAULT 0"),
+        ("payment_terms", "TEXT"),
+        ("advance_pct", "REAL"),
+    ]
+    for col_name, col_def in additions:
+        if col_name not in cols:
+            db.execute(f"ALTER TABLE enquiries ADD COLUMN {col_name} {col_def}")
+    db.commit()
+
+    # Backfill is_legacy = 1 for all existing enquiries
+    db.execute("UPDATE enquiries SET is_legacy = 1 WHERE is_legacy IS NULL OR is_legacy = 0")
+
+    # Backfill status: if any item is confirmed -> 'confirmed', else 'qualified'
+    db.execute("""
+        UPDATE enquiries SET status = 'confirmed'
+        WHERE id IN (
+            SELECT DISTINCT enquiry_id FROM enquiry_items WHERE confirmed = 1
+        ) AND (status IS NULL OR status = 'qualified')
+    """)
+    db.execute("UPDATE enquiries SET status = 'qualified' WHERE status IS NULL")
+    db.commit()
+
+
+def _migration_012_quotations(db):
+    """Create quotations and quotation_items tables."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS quotations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            enquiry_id INTEGER NOT NULL REFERENCES enquiries(id),
+            version INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'draft',
+            sent_date TEXT,
+            created_by_user_id INTEGER REFERENCES users(id),
+            created_by_name TEXT,
+            customer_snapshot TEXT,
+            payment_terms TEXT,
+            advance_pct REAL,
+            balance_days INTEGER,
+            delivery_date TEXT,
+            notes TEXT,
+            total_value REAL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(enquiry_id, version)
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS quotation_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            quotation_id INTEGER NOT NULL REFERENCES quotations(id),
+            enquiry_item_id INTEGER REFERENCES enquiry_items(id),
+            product_category TEXT,
+            specs TEXT,
+            quantity REAL,
+            unit TEXT,
+            rate REAL,
+            rate_unit TEXT,
+            line_value REAL,
+            sort_order INTEGER DEFAULT 0
+        )
+    """)
+
+
+def _migration_013_followups(db):
+    """Create enquiry_followups table."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS enquiry_followups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            enquiry_id INTEGER NOT NULL REFERENCES enquiries(id),
+            followup_date TEXT NOT NULL,
+            outcome TEXT,
+            notes TEXT,
+            next_followup_date TEXT,
+            user_id INTEGER REFERENCES users(id),
+            user_name TEXT,
+            created_at TEXT NOT NULL
+        )
+    """)
+
+
+def _migration_014_enquiry_items_extensions(db):
+    """Add Phase 3 columns to enquiry_items."""
+    cols = {r["name"] for r in db.execute("PRAGMA table_info(enquiry_items)")}
+    additions = [
+        ("confirmed_qty", "REAL"),
+        ("unit_id", "INTEGER REFERENCES units(id)"),
+        ("item_delivery_date", "TEXT"),
+        ("confirmed_rate", "REAL"),
+        ("confirmed_quotation_id", "INTEGER REFERENCES quotations(id)"),
+        ("payment_terms", "TEXT"),
+    ]
+    for col_name, col_def in additions:
+        if col_name not in cols:
+            db.execute(f"ALTER TABLE enquiry_items ADD COLUMN {col_name} {col_def}")
+    db.commit()
+
+    # Backfill: for items where confirmed=1 and confirmed_qty IS NULL, set confirmed_qty = quantity
+    db.execute("UPDATE enquiry_items SET confirmed_qty = quantity WHERE confirmed = 1 AND confirmed_qty IS NULL")
+    db.commit()
+
+
+def _migration_015_dispatches(db):
+    """Create dispatches table and backfill from legacy dispatched flag."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS dispatches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            enquiry_id INTEGER NOT NULL REFERENCES enquiries(id),
+            enquiry_item_id INTEGER NOT NULL REFERENCES enquiry_items(id),
+            dispatch_date TEXT NOT NULL,
+            quantity REAL NOT NULL,
+            dispatch_ref TEXT,
+            user_id INTEGER REFERENCES users(id),
+            user_name TEXT,
+            notes TEXT,
+            created_at TEXT NOT NULL
+        )
+    """)
+    db.commit()
+
+    # Backfill: for items where dispatched=1 and no dispatch record exists, insert one
+    items = db.execute(
+        "SELECT * FROM enquiry_items WHERE dispatched = 1"
+    ).fetchall()
+    ts = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
+    for item in items:
+        existing = db.execute(
+            "SELECT id FROM dispatches WHERE enquiry_item_id = ?", (item["id"],)
+        ).fetchone()
+        if not existing:
+            qty = item["confirmed_qty"] if item["confirmed_qty"] else (item["quantity"] or 1)
+            dispatch_date = item["dispatched_date"] or ts[:10]
+            db.execute(
+                """INSERT INTO dispatches
+                   (enquiry_id, enquiry_item_id, dispatch_date, quantity, dispatch_ref, created_at)
+                   VALUES (?, ?, ?, ?, 'legacy', ?)""",
+                (item["enquiry_id"], item["id"], dispatch_date, qty, ts),
+            )
+    db.commit()
+
+
+def _migration_016_invoices(db):
+    """Create invoices table and backfill from legacy tax_invoice_no."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS invoices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            enquiry_id INTEGER NOT NULL REFERENCES enquiries(id),
+            invoice_number TEXT,
+            invoice_date TEXT,
+            invoice_amount REAL,
+            taxable_amount REAL,
+            gst_amount REAL,
+            due_date TEXT,
+            payment_terms TEXT,
+            notes TEXT,
+            is_legacy INTEGER DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    db.commit()
+
+    # Backfill: for enquiries with tax_invoice_no, insert a legacy invoice row
+    enquiries_with_inv = db.execute(
+        "SELECT id, tax_invoice_no, tax_invoice_date FROM enquiries "
+        "WHERE tax_invoice_no IS NOT NULL AND tax_invoice_no != ''"
+    ).fetchall()
+    ts = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
+    for enq in enquiries_with_inv:
+        existing = db.execute(
+            "SELECT id FROM invoices WHERE enquiry_id = ? AND invoice_number = ?",
+            (enq["id"], enq["tax_invoice_no"])
+        ).fetchone()
+        if not existing:
+            db.execute(
+                """INSERT INTO invoices
+                   (enquiry_id, invoice_number, invoice_date, is_legacy, created_at, updated_at)
+                   VALUES (?, ?, ?, 1, ?, ?)""",
+                (enq["id"], enq["tax_invoice_no"], enq["tax_invoice_date"], ts, ts),
+            )
+    db.commit()
+
+
+def _migration_017_enquiry_reviews(db):
+    """Create enquiry_reviews table for historical reconciliation."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS enquiry_reviews (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            enquiry_id INTEGER NOT NULL UNIQUE REFERENCES enquiries(id),
+            action TEXT,
+            resolved_by TEXT,
+            resolved_at TEXT,
+            notes TEXT,
+            linked_enquiry_id INTEGER REFERENCES enquiries(id),
+            created_at TEXT NOT NULL
+        )
+    """)
+
+
+def _migration_018_phase3_indexes(db):
+    """Add Phase 3 performance indexes."""
+    db.execute("CREATE INDEX IF NOT EXISTS idx_enquiries_status ON enquiries(status)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_enquiries_next_followup ON enquiries(next_followup_date)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_enquiry_followups_enquiry ON enquiry_followups(enquiry_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_quotations_enquiry ON quotations(enquiry_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_dispatches_item ON dispatches(enquiry_item_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_invoices_enquiry ON invoices(enquiry_id)")
+
+
 # Ordered list of (version, name, callable).  Add new migrations here.
 _MIGRATIONS = [
     (1, "audit_log table",   _migration_001_audit_log),
@@ -568,6 +795,15 @@ _MIGRATIONS = [
     (8, "customer merge suggestions", _migration_008_customer_merge_suggestions),
     (9, "link items to product master", _migration_009_link_items_to_product_master),
     (10, "link enquiries to customer master", _migration_010_link_enquiries_to_customer_master),
+    # Phase 3
+    (11, "enquiry workflow fields", _migration_011_enquiry_workflow_fields),
+    (12, "quotations tables", _migration_012_quotations),
+    (13, "enquiry followups", _migration_013_followups),
+    (14, "enquiry_items extensions", _migration_014_enquiry_items_extensions),
+    (15, "dispatches table", _migration_015_dispatches),
+    (16, "invoices table", _migration_016_invoices),
+    (17, "enquiry reviews", _migration_017_enquiry_reviews),
+    (18, "phase3 indexes", _migration_018_phase3_indexes),
 ]
 
 
@@ -1069,7 +1305,8 @@ def login():
     return render_template("login.html")
 
 
-@app.route("/logout")
+@app.route("/logout", methods=["POST"])
+@login_required
 def logout():
     session.clear()
     return redirect(url_for("login"))
@@ -1111,61 +1348,6 @@ def index():
 ARCHIVE_DAYS = 180  # ~6 months
 
 
-def _query_enquiries(q, product_filter, delivery_from, delivery_to, sort, sort_dir, bucket="active"):
-    db = get_db()
-    clauses = []
-    params = []
-    if q:
-        clauses.append("(customer_name LIKE ? OR company_name LIKE ?)")
-        params += [f"%{q}%", f"%{q}%"]
-    if delivery_from:
-        clauses.append("delivery_date >= ?")
-        params.append(delivery_from)
-    if delivery_to:
-        clauses.append("delivery_date <= ?")
-        params.append(delivery_to)
-
-    cutoff = (today_ist() - timedelta(days=ARCHIVE_DAYS)).isoformat()
-    if bucket == "archive":
-        clauses.append("enquiry_date < ?")
-        params.append(cutoff)
-    else:
-        clauses.append("(enquiry_date IS NULL OR enquiry_date >= ?)")
-        params.append(cutoff)
-
-    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-    rows = db.execute(
-        f"SELECT * FROM enquiries {where} ORDER BY enquiry_date DESC, created_at DESC", params
-    ).fetchall()
-
-    results = []
-    for e in rows:
-        items = db.execute("SELECT * FROM enquiry_items WHERE enquiry_id = ?", (e["id"],)).fetchall()
-        # Once any product on an enquiry is confirmed, the whole enquiry moves
-        # to the Orders page instead, it doesn't belong on Enquiries or Archive
-        # anymore, regardless of whether its other products are still unconfirmed.
-        if any(i["confirmed"] for i in items):
-            continue
-        categories = [i["product_category"] for i in items if i["product_category"]]
-        if product_filter and product_filter not in categories:
-            continue
-        if len(categories) > 2:
-            product_summary = f"{categories[0]}, {categories[1]} +{len(categories) - 2} more"
-        else:
-            product_summary = ", ".join(categories) if categories else "-"
-        results.append({"e": e, "product_summary": product_summary, "confirmed": False})
-
-    sort_keys = {
-        "customer": lambda r: (r["e"]["customer_name"] or "").lower(),
-        "enquiry_date": lambda r: r["e"]["enquiry_date"] or "",
-        "product": lambda r: r["product_summary"].lower(),
-        "delivery": lambda r: r["e"]["delivery_date"] or "9999-99-99",
-    }
-    if sort in sort_keys:
-        results.sort(key=sort_keys[sort], reverse=(sort_dir == "desc"))
-    return results
-
-
 @app.route("/enquiries")
 @login_required
 def enquiries():
@@ -1175,8 +1357,15 @@ def enquiries():
     delivery_to = request.args.get("delivery_to", "").strip()
     sort = request.args.get("sort", "")
     sort_dir = request.args.get("dir", "asc")
+    status_filter = request.args.get("status", "").strip()
+    partner_filter = request.args.get("partner", "").strip()
+    salesperson_id = request.args.get("salesperson_id", "").strip()
+    followup_due = request.args.get("followup_due", "").strip()
+    source_filter = request.args.get("source", "").strip()
 
-    results = _query_enquiries(q, product_filter, delivery_from, delivery_to, sort, sort_dir, bucket="active")
+    results = _query_enquiries(q, product_filter, delivery_from, delivery_to, sort, sort_dir,
+                               bucket="active", status_filter=status_filter, partner_filter=partner_filter,
+                               salesperson_id=salesperson_id, followup_due=followup_due, source_filter=source_filter)
 
     db = get_db()
     all_categories = [
@@ -1185,6 +1374,8 @@ def enquiries():
             "WHERE product_category IS NOT NULL AND product_category != '' ORDER BY product_category"
         ).fetchall()
     ]
+    all_salespeople = db.execute("SELECT * FROM salespersons WHERE is_active=1 ORDER BY name").fetchall()
+    all_sources = db.execute("SELECT * FROM enquiry_sources WHERE is_active=1 ORDER BY name").fetchall()
 
     def sort_link(col):
         next_dir = "desc" if sort == col and sort_dir == "asc" else "asc"
@@ -1196,6 +1387,9 @@ def enquiries():
         "list.html", enquiries=results, q=q, product_filter=product_filter,
         delivery_from=delivery_from, delivery_to=delivery_to, all_categories=all_categories,
         sort=sort, sort_dir=sort_dir, sort_link=sort_link, archive=False,
+        status_filter=status_filter, partner_filter=partner_filter,
+        salesperson_id=salesperson_id, followup_due=followup_due, source_filter=source_filter,
+        all_salespeople=all_salespeople, all_sources=all_sources,
     )
 
 
@@ -1229,6 +1423,8 @@ def enquiries_archive():
         "list.html", enquiries=results, q=q, product_filter=product_filter,
         delivery_from=delivery_from, delivery_to=delivery_to, all_categories=all_categories,
         sort=sort, sort_dir=sort_dir, sort_link=sort_link, archive=True,
+        status_filter="", partner_filter="", salesperson_id="", followup_due="", source_filter="",
+        all_salespeople=[], all_sources=[],
     )
 
 
@@ -1267,7 +1463,9 @@ MAX_ITEMS = 10
 def _parse_item_slots(form):
     """Read item_1_* .. item_10_* fields from a submitted form. A slot counts
     as filled if it has a product category or a rate, empty trailing slots
-    (from the "+ Add another product" UI) are simply ignored."""
+    (from the "+ Add another product" UI) are simply ignored.
+    Extended in Phase 3 to also read supply_type_id, unit_id, item_delivery_date,
+    product_category_id — backward-compatible (new fields default to None)."""
     slots = []
     for n in range(1, MAX_ITEMS + 1):
         category = form.get(f"item_{n}_product_category", "").strip()
@@ -1282,6 +1480,14 @@ def _parse_item_slots(form):
             raise ValueError(f"Product {n}: rate and quantity must be numbers.")
         if (rate_val is not None and rate_val < 0) or qty_val <= 0:
             raise ValueError(f"Product {n}: rate can't be negative and quantity must be above zero.")
+
+        def _int_or_none(key):
+            v = form.get(key, "").strip()
+            try:
+                return int(v) if v else None
+            except ValueError:
+                return None
+
         slots.append({
             "item_id": form.get(f"item_{n}_id", "").strip(),
             "product_category": category,
@@ -1290,6 +1496,11 @@ def _parse_item_slots(form):
             "rate_unit": form.get(f"item_{n}_rate_unit", "").strip(),
             "quantity": qty_val,
             "delete": form.get(f"item_{n}_delete") == "1",
+            # Phase 3 fields
+            "supply_type_id": _int_or_none(f"item_{n}_supply_type_id"),
+            "unit_id": _int_or_none(f"item_{n}_unit_id"),
+            "item_delivery_date": form.get(f"item_{n}_item_delivery_date", "").strip() or None,
+            "product_category_id": _int_or_none(f"item_{n}_product_category_id"),
         })
     return slots
 
@@ -1315,11 +1526,20 @@ def enquiry_add():
             return redirect(url_for("enquiry_add"))
         db = get_db()
         ts = now_str()
+
+        def _int_field(name):
+            v = request.form.get(name, "").strip()
+            try:
+                return int(v) if v else None
+            except ValueError:
+                return None
+
         cur = db.execute(
             """INSERT INTO enquiries
                (customer_name, company_name, phone, email, delivery_date, enquiry_date,
-                partner_name, user_id, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                partner_name, user_id, created_at, updated_at,
+                customer_id, enquiry_source_id, salesperson_id, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'qualified')""",
             (
                 request.form.get("customer_name", "").strip(),
                 request.form.get("company_name", "").strip(),
@@ -1331,6 +1551,9 @@ def enquiry_add():
                 session["user_id"],
                 ts,
                 ts,
+                _int_field("customer_id"),
+                _int_field("enquiry_source_id"),
+                _int_field("salesperson_id"),
             ),
         )
         eid = cur.lastrowid
@@ -1343,24 +1566,40 @@ def enquiry_add():
             items = [{
                 "product_category": "", "specs": "", "rate": None,
                 "rate_unit": "", "quantity": 1,
+                "supply_type_id": None, "unit_id": None,
+                "item_delivery_date": None, "product_category_id": None,
             }]
         for item in items:
             db.execute(
                 """INSERT INTO enquiry_items
-                   (enquiry_id, product_category, specs, rate, rate_unit, quantity, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (enquiry_id, product_category, specs, rate, rate_unit, quantity,
+                    supply_type_id, unit_id, item_delivery_date, product_category_id,
+                    created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (eid, item["product_category"], item["specs"], item["rate"],
-                 item["rate_unit"], item["quantity"], ts, ts),
+                 item["rate_unit"], item["quantity"],
+                 item.get("supply_type_id"), item.get("unit_id"),
+                 item.get("item_delivery_date"), item.get("product_category_id"),
+                 ts, ts),
             )
         db.commit()
+        log_audit("enquiry_create", "enquiry", eid,
+                  new_values={"customer_name": request.form.get("customer_name", "").strip(),
+                              "partner_name": request.form.get("partner_name", "").strip()})
         flash("Enquiry added.", "success")
         return redirect(url_for("enquiries"))
     db = get_db()
     product_categories = db.execute(
         "SELECT * FROM product_categories WHERE is_active=1 ORDER BY material, sort_order, name"
     ).fetchall()
+    enquiry_sources = db.execute("SELECT * FROM enquiry_sources WHERE is_active=1 ORDER BY name").fetchall()
+    salespeople = db.execute("SELECT * FROM salespersons WHERE is_active=1 ORDER BY name").fetchall()
+    supply_types = db.execute("SELECT * FROM supply_types WHERE is_active=1 ORDER BY name").fetchall()
+    units = db.execute("SELECT * FROM units WHERE is_active=1 ORDER BY name").fetchall()
     return render_template("form.html", enquiry=None, items=[], today=today_ist().isoformat(),
-                           product_categories=product_categories)
+                           product_categories=product_categories,
+                           enquiry_sources=enquiry_sources, salespeople=salespeople,
+                           supply_types=supply_types, units=units)
 
 
 @app.route("/enquiry/<int:eid>")
@@ -1373,7 +1612,32 @@ def enquiry_detail(eid):
         return redirect(url_for("enquiries"))
     items = db.execute("SELECT * FROM enquiry_items WHERE enquiry_id = ? ORDER BY id", (eid,)).fetchall()
     items_with_stage = [{"item": i, "stage": _current_stage(i) if i["confirmed"] else None} for i in items]
-    return render_template("detail.html", enquiry=enquiry, items=items_with_stage)
+
+    # Phase 3: gather extra data for the enhanced detail view
+    quotations = db.execute(
+        "SELECT * FROM quotations WHERE enquiry_id = ? ORDER BY version DESC", (eid,)
+    ).fetchall()
+    followups = db.execute(
+        "SELECT * FROM enquiry_followups WHERE enquiry_id = ? ORDER BY followup_date DESC", (eid,)
+    ).fetchall()
+    invoices_list = db.execute(
+        "SELECT * FROM invoices WHERE enquiry_id = ? ORDER BY invoice_date DESC, id DESC", (eid,)
+    ).fetchall()
+    # Dispatch records per item
+    dispatch_map = {}
+    for item in items:
+        dispatch_map[item["id"]] = db.execute(
+            "SELECT * FROM dispatches WHERE enquiry_item_id = ? ORDER BY dispatch_date", (item["id"],)
+        ).fetchall()
+    # Lost reasons and other master data for action forms
+    lost_reasons = db.execute("SELECT * FROM lost_reasons WHERE is_active=1 ORDER BY name").fetchall()
+    status_label = _enquiry_status_label(enquiry["status"] if enquiry["status"] else "qualified")
+
+    return render_template(
+        "detail.html", enquiry=enquiry, items=items_with_stage,
+        quotations=quotations, followups=followups, invoices_list=invoices_list,
+        dispatch_map=dispatch_map, lost_reasons=lost_reasons, status_label=status_label,
+    )
 
 
 @app.route("/enquiry/<int:eid>/invoice", methods=["POST"])
@@ -1428,11 +1692,27 @@ def enquiry_edit(eid):
         new_delivery = request.form.get("delivery_date", "").strip()
         new_enq_date = request.form.get("enquiry_date", "").strip() or enquiry["enquiry_date"] or today_ist().isoformat()
         new_partner  = request.form.get("partner_name", "").strip()
+
+        def _int_field(name):
+            v = request.form.get(name, "").strip()
+            try:
+                return int(v) if v else None
+            except ValueError:
+                return None
+
+        new_customer_id = _int_field("customer_id")
+        new_source_id   = _int_field("enquiry_source_id")
+        new_sp_id       = _int_field("salesperson_id")
+
         db.execute(
             """UPDATE enquiries SET customer_name=?, company_name=?, phone=?, email=?,
-               delivery_date=?, enquiry_date=?, partner_name=?, updated_at=? WHERE id=?""",
+               delivery_date=?, enquiry_date=?, partner_name=?,
+               customer_id=?, enquiry_source_id=?, salesperson_id=?,
+               updated_at=? WHERE id=?""",
             (new_customer, new_company, new_phone, new_email,
-             new_delivery, new_enq_date, new_partner, now_str(), eid),
+             new_delivery, new_enq_date, new_partner,
+             new_customer_id, new_source_id, new_sp_id,
+             now_str(), eid),
         )
         ts = now_str()
         for item in parsed_items:
@@ -1442,17 +1722,26 @@ def enquiry_edit(eid):
                 else:
                     db.execute(
                         """UPDATE enquiry_items SET product_category=?, specs=?, rate=?, rate_unit=?,
-                           quantity=?, updated_at=? WHERE id=? AND enquiry_id=?""",
+                           quantity=?, supply_type_id=?, unit_id=?, item_delivery_date=?,
+                           product_category_id=?, updated_at=? WHERE id=? AND enquiry_id=?""",
                         (item["product_category"], item["specs"], item["rate"], item["rate_unit"],
-                         item["quantity"], ts, item["item_id"], eid),
+                         item["quantity"],
+                         item.get("supply_type_id"), item.get("unit_id"),
+                         item.get("item_delivery_date"), item.get("product_category_id"),
+                         ts, item["item_id"], eid),
                     )
             elif not item["delete"]:
                 db.execute(
                     """INSERT INTO enquiry_items
-                       (enquiry_id, product_category, specs, rate, rate_unit, quantity, created_at, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                       (enquiry_id, product_category, specs, rate, rate_unit, quantity,
+                        supply_type_id, unit_id, item_delivery_date, product_category_id,
+                        created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (eid, item["product_category"], item["specs"], item["rate"],
-                     item["rate_unit"], item["quantity"], ts, ts),
+                     item["rate_unit"], item["quantity"],
+                     item.get("supply_type_id"), item.get("unit_id"),
+                     item.get("item_delivery_date"), item.get("product_category_id"),
+                     ts, ts),
                 )
         db.commit()
         log_audit("enquiry_edit", "enquiry", eid,
@@ -1467,8 +1756,14 @@ def enquiry_edit(eid):
     product_categories = db.execute(
         "SELECT * FROM product_categories WHERE is_active=1 ORDER BY material, sort_order, name"
     ).fetchall()
+    enquiry_sources = db.execute("SELECT * FROM enquiry_sources WHERE is_active=1 ORDER BY name").fetchall()
+    salespeople = db.execute("SELECT * FROM salespersons WHERE is_active=1 ORDER BY name").fetchall()
+    supply_types = db.execute("SELECT * FROM supply_types WHERE is_active=1 ORDER BY name").fetchall()
+    units = db.execute("SELECT * FROM units WHERE is_active=1 ORDER BY name").fetchall()
     return render_template("form.html", enquiry=enquiry, items=items, today=today_ist().isoformat(),
-                           product_categories=product_categories)
+                           product_categories=product_categories,
+                           enquiry_sources=enquiry_sources, salespeople=salespeople,
+                           supply_types=supply_types, units=units)
 
 
 @app.route("/enquiry/<int:eid>/delete", methods=["POST"])
@@ -1543,14 +1838,9 @@ def item_order_update(eid, item_id):
     dispatched = 1 if request.form.get("dispatched") else 0
     balance_received = 1 if request.form.get("balance_received") else 0
 
-    # Forward cascade: marking a later stage implies every earlier stage happened
-    # too, even if someone forgot to tick the earlier boxes for this line.
-    if balance_received:
-        dispatched = 1
-    if dispatched:
-        advance_received = 1
-    if advance_received:
-        confirmed = 1
+    # Phase 3: Forward cascade REMOVED per spec. Each flag is now set independently.
+    # Historical data with existing cascade is preserved; new updates do not cascade.
+    # Note: the advance-stage button (item_order_advance_stage) still advances one step at a time.
 
     ts = now_str()
     db.execute(
@@ -1584,11 +1874,18 @@ def item_order_update(eid, item_id):
 @app.route("/enquiry/<int:eid>/item/<int:item_id>/order/advance-stage", methods=["POST"])
 @login_required
 def item_order_advance_stage(eid, item_id):
+    """Advance one item by one stage. Kept for backward compatibility.
+    Note: this route is used by legacy quick-advance buttons; the Phase 3 dispatch
+    workflow provides a more structured alternative."""
     db = get_db()
     item = db.execute("SELECT * FROM enquiry_items WHERE id = ? AND enquiry_id = ?", (item_id, eid)).fetchone()
     if item is not None:
+        old_stage = _current_stage(item)
         _advance_item(db, item, now_str())
         db.commit()
+        log_audit("order_advance_stage", "enquiry_item", item_id,
+                  old_values={"stage": old_stage, "enquiry_id": eid},
+                  new_values={"stage": STAGE_ORDER[min(STAGE_RANK[old_stage] + 1, 3)]})
     return redirect(_safe_next(request.form.get("next"), url_for("enquiry_detail", eid=eid)))
 
 
@@ -3242,6 +3539,1034 @@ def reconcile_customers_apply():
     db.commit()
     flash(f"Applied {merged_count} merge(s).", "success")
     return redirect(url_for("reconcile_customers"))
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Helpers
+# ---------------------------------------------------------------------------
+
+def _enquiry_status_label(status):
+    """Human-readable label for enquiry status."""
+    return {
+        "qualified": "Qualified",
+        "quotation_sent": "Quotation Sent",
+        "follow_up": "Follow-up",
+        "postponed": "Postponed",
+        "lost": "Lost",
+        "partially_confirmed": "Partially Confirmed",
+        "confirmed": "Confirmed",
+    }.get(status or "qualified", status or "qualified")
+
+
+def _next_working_days(start_date, n_days):
+    """Return the date that is n_days working days (Mon-Fri) after start_date.
+    Working days are assumed to be Monday-Friday. This is a configurable default;
+    actual company holidays are not yet modelled."""
+    if isinstance(start_date, str):
+        try:
+            start_date = date.fromisoformat(start_date[:10])
+        except ValueError:
+            start_date = today_ist()
+    current = start_date
+    days_added = 0
+    while days_added < n_days:
+        current += timedelta(days=1)
+        if current.weekday() < 5:  # Mon=0 .. Fri=4
+            days_added += 1
+    return current
+
+
+def _update_enquiry_status_from_items(db, eid):
+    """Recompute enquiry status based on item confirmation states.
+    Only updates to confirmed/partially_confirmed if that's warranted."""
+    items = db.execute("SELECT confirmed, quantity, confirmed_qty FROM enquiry_items WHERE enquiry_id = ?", (eid,)).fetchall()
+    if not items:
+        return
+    confirmed_count = sum(1 for i in items if i["confirmed"])
+    if confirmed_count == 0:
+        return  # don't change status back from lost/postponed etc.
+    enquiry = db.execute("SELECT status FROM enquiries WHERE id = ?", (eid,)).fetchone()
+    if not enquiry:
+        return
+    current = enquiry["status"]
+    # Only auto-update if not in a terminal state
+    if current in ("lost",):
+        return
+    if confirmed_count == len(items):
+        new_status = "confirmed"
+    else:
+        new_status = "partially_confirmed"
+    if current != new_status:
+        db.execute("UPDATE enquiries SET status = ?, updated_at = ? WHERE id = ?",
+                   (new_status, now_str(), eid))
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Customer search API
+# ---------------------------------------------------------------------------
+
+@app.route("/api/customers/search")
+@login_required
+def api_customers_search():
+    q = request.args.get("q", "").strip()
+    if not q:
+        return Response(json.dumps([]), mimetype="application/json")
+    db = get_db()
+    rows = db.execute(
+        """SELECT c.id, c.company_name, c.contact_person, c.phone, c.email,
+                  i.name as industry_name
+           FROM customers c
+           LEFT JOIN industries i ON i.id = c.industry_id
+           WHERE c.is_active = 1
+             AND (c.company_name LIKE ? OR c.contact_person LIKE ?)
+           ORDER BY c.company_name
+           LIMIT 10""",
+        (f"%{q}%", f"%{q}%"),
+    ).fetchall()
+    result = [
+        {
+            "id": r["id"],
+            "company_name": r["company_name"],
+            "contact_person": r["contact_person"] or "",
+            "phone": r["phone"] or "",
+            "email": r["email"] or "",
+            "industry_name": r["industry_name"] or "",
+        }
+        for r in rows
+    ]
+    return Response(json.dumps(result), mimetype="application/json")
+
+
+@app.route("/api/customers/quick-add", methods=["POST"])
+@login_required
+def api_customers_quick_add():
+    if not request.is_json:
+        return Response(json.dumps({"error": "JSON required"}), status=400, mimetype="application/json")
+    data = request.get_json()
+    company_name = (data.get("company_name") or "").strip()
+    if not company_name:
+        return Response(json.dumps({"error": "company_name is required"}), status=400, mimetype="application/json")
+
+    db = get_db()
+    # Duplicate prevention: normalize and check
+    norm = _normalize_name(company_name)
+    existing_customers = db.execute("SELECT id, company_name FROM customers").fetchall()
+    for c in existing_customers:
+        if _normalize_name(c["company_name"]) == norm:
+            return Response(json.dumps({"error": f"Customer '{c['company_name']}' already exists", "id": c["id"]}),
+                            status=409, mimetype="application/json")
+    # Also check aliases
+    alias_rows = db.execute("SELECT ca.customer_id, ca.alias FROM customer_aliases ca").fetchall()
+    for a in alias_rows:
+        if _normalize_name(a["alias"]) == norm:
+            return Response(json.dumps({"error": f"Name '{company_name}' already exists as an alias"}),
+                            status=409, mimetype="application/json")
+
+    industry_id = data.get("industry_id")
+    if industry_id:
+        try:
+            industry_id = int(industry_id)
+        except (ValueError, TypeError):
+            industry_id = None
+    contact_person = (data.get("contact_person") or "").strip() or None
+    phone = (data.get("phone") or "").strip() or None
+    email = (data.get("email") or "").strip() or None
+    ts = now_str()
+    cur = db.execute(
+        "INSERT INTO customers (company_name, industry_id, contact_person, phone, email, is_active, created_at, updated_at) VALUES (?,?,?,?,?,1,?,?)",
+        (company_name, industry_id, contact_person, phone, email, ts, ts),
+    )
+    db.commit()
+    new_id = cur.lastrowid
+    log_audit("customer_quick_add", "customer", new_id, new_values={"company_name": company_name})
+    return Response(json.dumps({"id": new_id, "company_name": company_name}),
+                    status=201, mimetype="application/json")
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Enquiry status actions
+# ---------------------------------------------------------------------------
+
+@app.route("/enquiry/<int:eid>/action", methods=["POST"])
+@login_required
+def enquiry_action(eid):
+    db = get_db()
+    enquiry = db.execute("SELECT * FROM enquiries WHERE id = ?", (eid,)).fetchone()
+    if enquiry is None:
+        flash("Enquiry not found.", "error")
+        return redirect(url_for("enquiries"))
+
+    action = request.form.get("action", "").strip()
+    ts = now_str()
+    today_str = today_ist().isoformat()
+    settings = get_settings()
+    user = get_current_user()
+    user_name = user["name"] if user else None
+
+    if action == "mark_sent":
+        sent_date = request.form.get("sent_date", "").strip() or today_str
+        followup_days = int(_to_float(settings.get("followup_days_after_sent", "3"), 3) or 3)
+        try:
+            followup_date = _next_working_days(sent_date, followup_days).isoformat()
+        except Exception:
+            followup_date = _next_working_days(today_ist(), followup_days).isoformat()
+        db.execute(
+            "UPDATE enquiries SET status='quotation_sent', next_followup_date=?, updated_at=? WHERE id=?",
+            (followup_date, ts, eid),
+        )
+        db.commit()
+        log_audit("enquiry_mark_sent", "enquiry", eid,
+                  old_values={"status": enquiry["status"]},
+                  new_values={"status": "quotation_sent", "sent_date": sent_date, "next_followup_date": followup_date})
+        flash(f"Quotation marked as sent. Follow-up suggested for {fdate(followup_date)}.", "success")
+
+    elif action == "record_followup":
+        outcome = request.form.get("outcome", "noted").strip()
+        notes = request.form.get("notes", "").strip() or None
+        next_fu = request.form.get("next_followup_date", "").strip() or None
+        db.execute(
+            "INSERT INTO enquiry_followups (enquiry_id, followup_date, outcome, notes, next_followup_date, user_id, user_name, created_at) VALUES (?,?,?,?,?,?,?,?)",
+            (eid, today_str, outcome, notes, next_fu, user["id"] if user else None, user_name, ts),
+        )
+        db.execute(
+            "UPDATE enquiries SET status='follow_up', next_followup_date=?, updated_at=? WHERE id=?",
+            (next_fu, ts, eid),
+        )
+        db.commit()
+        log_audit("enquiry_followup", "enquiry", eid,
+                  old_values={"status": enquiry["status"]},
+                  new_values={"status": "follow_up", "outcome": outcome, "next_followup_date": next_fu})
+        flash("Follow-up recorded.", "success")
+
+    elif action == "reschedule_followup":
+        next_fu = request.form.get("next_followup_date", "").strip()
+        if not next_fu:
+            flash("Next follow-up date is required.", "error")
+            return redirect(url_for("enquiry_detail", eid=eid))
+        notes = request.form.get("notes", "").strip() or None
+        db.execute(
+            "INSERT INTO enquiry_followups (enquiry_id, followup_date, outcome, notes, next_followup_date, user_id, user_name, created_at) VALUES (?,?,?,?,?,?,?,?)",
+            (eid, today_str, "deferred", notes, next_fu, user["id"] if user else None, user_name, ts),
+        )
+        db.execute(
+            "UPDATE enquiries SET next_followup_date=?, updated_at=? WHERE id=?",
+            (next_fu, ts, eid),
+        )
+        db.commit()
+        log_audit("enquiry_reschedule_followup", "enquiry", eid,
+                  new_values={"next_followup_date": next_fu})
+        flash(f"Follow-up rescheduled to {fdate(next_fu)}.", "success")
+
+    elif action == "postpone":
+        postponed_until = request.form.get("postponed_until", "").strip()
+        if not postponed_until:
+            flash("Postponed until date is required.", "error")
+            return redirect(url_for("enquiry_detail", eid=eid))
+        try:
+            pu_date = date.fromisoformat(postponed_until)
+            if pu_date <= today_ist():
+                flash("Postponed until date must be in the future.", "error")
+                return redirect(url_for("enquiry_detail", eid=eid))
+        except ValueError:
+            flash("Invalid postponed until date.", "error")
+            return redirect(url_for("enquiry_detail", eid=eid))
+        notes = request.form.get("notes", "").strip() or None
+        db.execute(
+            "INSERT INTO enquiry_followups (enquiry_id, followup_date, outcome, notes, next_followup_date, user_id, user_name, created_at) VALUES (?,?,?,?,?,?,?,?)",
+            (eid, today_str, "deferred", notes, postponed_until, user["id"] if user else None, user_name, ts),
+        )
+        db.execute(
+            "UPDATE enquiries SET status='postponed', postponed_until=?, next_followup_date=?, updated_at=? WHERE id=?",
+            (postponed_until, postponed_until, ts, eid),
+        )
+        db.commit()
+        log_audit("enquiry_postpone", "enquiry", eid,
+                  old_values={"status": enquiry["status"]},
+                  new_values={"status": "postponed", "postponed_until": postponed_until})
+        flash(f"Enquiry postponed until {fdate(postponed_until)}.", "success")
+
+    elif action == "mark_lost":
+        lost_reason_id = request.form.get("lost_reason_id", "").strip()
+        if not lost_reason_id:
+            flash("Lost reason is required.", "error")
+            return redirect(url_for("enquiry_detail", eid=eid))
+        try:
+            lost_reason_id = int(lost_reason_id)
+        except ValueError:
+            flash("Invalid lost reason.", "error")
+            return redirect(url_for("enquiry_detail", eid=eid))
+        # Check if reason is "Other" - require text
+        reason_row = db.execute("SELECT name FROM lost_reasons WHERE id=?", (lost_reason_id,)).fetchone()
+        lost_reason_text = request.form.get("lost_reason_text", "").strip() or None
+        if reason_row and reason_row["name"] == "Other" and not lost_reason_text:
+            flash("Please provide details for 'Other' lost reason.", "error")
+            return redirect(url_for("enquiry_detail", eid=eid))
+        db.execute(
+            "UPDATE enquiries SET status='lost', lost_reason_id=?, lost_reason_text=?, updated_at=? WHERE id=?",
+            (lost_reason_id, lost_reason_text, ts, eid),
+        )
+        db.commit()
+        log_audit("enquiry_mark_lost", "enquiry", eid,
+                  old_values={"status": enquiry["status"]},
+                  new_values={"status": "lost", "lost_reason_id": lost_reason_id, "lost_reason_text": lost_reason_text})
+        flash("Enquiry marked as lost.", "success")
+
+    elif action == "reopen":
+        # Any logged-in partner can reopen (not admin-only)
+        db.execute(
+            "UPDATE enquiries SET status='qualified', lost_reason_id=NULL, lost_reason_text=NULL, postponed_until=NULL, updated_at=? WHERE id=?",
+            (ts, eid),
+        )
+        db.commit()
+        log_audit("enquiry_reopen", "enquiry", eid,
+                  old_values={"status": enquiry["status"]},
+                  new_values={"status": "qualified"})
+        flash("Enquiry reopened.", "success")
+
+    else:
+        flash("Unknown action.", "error")
+
+    return redirect(url_for("enquiry_detail", eid=eid))
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Confirm order
+# ---------------------------------------------------------------------------
+
+@app.route("/enquiry/<int:eid>/confirm-order", methods=["POST"])
+@login_required
+def enquiry_confirm_order(eid):
+    db = get_db()
+    enquiry = db.execute("SELECT * FROM enquiries WHERE id = ?", (eid,)).fetchone()
+    if enquiry is None:
+        flash("Enquiry not found.", "error")
+        return redirect(url_for("enquiries"))
+
+    items = db.execute("SELECT * FROM enquiry_items WHERE enquiry_id = ? ORDER BY id", (eid,)).fetchall()
+    ts = now_str()
+    today_str = today_ist().isoformat()
+
+    # Find latest sent quotation if any
+    latest_q = db.execute(
+        "SELECT id FROM quotations WHERE enquiry_id = ? AND status = 'sent' ORDER BY version DESC LIMIT 1",
+        (eid,),
+    ).fetchone()
+    confirmed_qid = latest_q["id"] if latest_q else None
+
+    payment_terms = request.form.get("payment_terms", "").strip() or None
+
+    confirmed_any = False
+    skipped_any = False
+
+    try:
+        for item in items:
+            qty_key = f"confirm_item_{item['id']}_qty"
+            qty_raw = request.form.get(qty_key, "0").strip()
+            try:
+                qty = float(qty_raw) if qty_raw else 0.0
+            except ValueError:
+                qty = 0.0
+            if qty <= 0:
+                continue
+            if item["confirmed"]:
+                # Already confirmed - skip idempotently
+                skipped_any = True
+                continue
+            if qty > _to_float(item["quantity"], 1.0):
+                flash(f"Confirmed quantity for item {item['id']} exceeds quoted quantity. Nothing saved.", "error")
+                return redirect(url_for("enquiry_detail", eid=eid))
+            delivery_key = f"confirm_item_{item['id']}_delivery_date"
+            item_delivery = request.form.get(delivery_key, "").strip() or None
+            db.execute(
+                """UPDATE enquiry_items SET confirmed=1, confirmed_qty=?, confirmed_date=?,
+                   confirmed_rate=?, confirmed_quotation_id=?, item_delivery_date=?,
+                   payment_terms=?, updated_at=? WHERE id=?""",
+                (qty, today_str, item["rate"], confirmed_qid, item_delivery, payment_terms, ts, item["id"]),
+            )
+            confirmed_any = True
+
+        if payment_terms:
+            db.execute("UPDATE enquiries SET payment_terms=?, updated_at=? WHERE id=?",
+                       (payment_terms, ts, eid))
+
+        _update_enquiry_status_from_items(db, eid)
+        db.commit()
+
+        if confirmed_any:
+            log_audit("enquiry_confirm_order", "enquiry", eid,
+                      new_values={"payment_terms": payment_terms})
+            flash("Order confirmed.", "success")
+        if skipped_any:
+            flash("Some items were already confirmed and were skipped.", "info")
+        if not confirmed_any and not skipped_any:
+            flash("No items were selected for confirmation.", "warning")
+    except Exception as exc:
+        db.rollback()
+        flash(f"Error confirming order: {exc}. Changes rolled back.", "error")
+
+    return redirect(url_for("enquiry_detail", eid=eid))
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Dispatches
+# ---------------------------------------------------------------------------
+
+@app.route("/enquiry/<int:eid>/dispatch", methods=["POST"])
+@login_required
+def enquiry_dispatch_add(eid):
+    db = get_db()
+    enquiry = db.execute("SELECT * FROM enquiries WHERE id = ?", (eid,)).fetchone()
+    if enquiry is None:
+        flash("Enquiry not found.", "error")
+        return redirect(url_for("enquiries"))
+
+    item_id_raw = request.form.get("item_id", "").strip()
+    dispatch_date = request.form.get("dispatch_date", "").strip()
+    qty_raw = request.form.get("quantity", "").strip()
+    dispatch_ref = request.form.get("dispatch_ref", "").strip() or None
+    notes = request.form.get("notes", "").strip() or None
+
+    try:
+        item_id = int(item_id_raw)
+    except (ValueError, TypeError):
+        flash("Invalid item.", "error")
+        return redirect(url_for("enquiry_detail", eid=eid))
+
+    try:
+        qty = float(qty_raw)
+        if qty <= 0:
+            raise ValueError
+    except (ValueError, TypeError):
+        flash("Dispatch quantity must be a positive number.", "error")
+        return redirect(url_for("enquiry_detail", eid=eid))
+
+    if not dispatch_date:
+        dispatch_date = today_ist().isoformat()
+
+    item = db.execute("SELECT * FROM enquiry_items WHERE id = ? AND enquiry_id = ?", (item_id, eid)).fetchone()
+    if item is None:
+        flash("Item not found.", "error")
+        return redirect(url_for("enquiry_detail", eid=eid))
+
+    # Check total dispatched doesn't exceed confirmed_qty
+    confirmed_qty = _to_float(item["confirmed_qty"], _to_float(item["quantity"], 1.0))
+    total_dispatched = db.execute(
+        "SELECT COALESCE(SUM(quantity), 0) total FROM dispatches WHERE enquiry_item_id = ?",
+        (item_id,),
+    ).fetchone()["total"] or 0.0
+    if total_dispatched + qty > confirmed_qty:
+        flash(f"Cannot dispatch {qty}: total would exceed confirmed quantity of {confirmed_qty}.", "error")
+        return redirect(url_for("enquiry_detail", eid=eid))
+
+    ts = now_str()
+    user = get_current_user()
+    db.execute(
+        """INSERT INTO dispatches (enquiry_id, enquiry_item_id, dispatch_date, quantity, dispatch_ref, user_id, user_name, notes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (eid, item_id, dispatch_date, qty, dispatch_ref, user["id"] if user else None,
+         user["name"] if user else None, notes, ts),
+    )
+    # Update dispatched flag on item if fully dispatched
+    new_total = total_dispatched + qty
+    if new_total >= confirmed_qty:
+        db.execute("UPDATE enquiry_items SET dispatched=1, dispatched_date=?, updated_at=? WHERE id=?",
+                   (dispatch_date, ts, item_id))
+    db.commit()
+    log_audit("dispatch_add", "dispatch", None,
+              new_values={"enquiry_id": eid, "item_id": item_id, "quantity": qty, "dispatch_date": dispatch_date})
+    flash(f"Dispatch of {qty} recorded.", "success")
+    return redirect(url_for("enquiry_detail", eid=eid))
+
+
+@app.route("/enquiry/<int:eid>/dispatch/<int:did>/delete", methods=["POST"])
+@login_required
+@admin_required
+def enquiry_dispatch_delete(eid, did):
+    db = get_db()
+    dispatch = db.execute("SELECT * FROM dispatches WHERE id = ? AND enquiry_id = ?", (did, eid)).fetchone()
+    if dispatch is None:
+        flash("Dispatch record not found.", "error")
+        return redirect(url_for("enquiry_detail", eid=eid))
+    item_id = dispatch["enquiry_item_id"]
+    log_audit("dispatch_delete", "dispatch", did,
+              old_values={"enquiry_id": eid, "item_id": item_id,
+                          "quantity": dispatch["quantity"], "dispatch_date": dispatch["dispatch_date"]})
+    db.execute("DELETE FROM dispatches WHERE id = ?", (did,))
+    # Recalculate dispatched flag
+    total_dispatched = db.execute(
+        "SELECT COALESCE(SUM(quantity), 0) total FROM dispatches WHERE enquiry_item_id = ?",
+        (item_id,),
+    ).fetchone()["total"] or 0.0
+    item = db.execute("SELECT confirmed_qty, quantity FROM enquiry_items WHERE id = ?", (item_id,)).fetchone()
+    if item:
+        confirmed_qty = _to_float(item["confirmed_qty"], _to_float(item["quantity"], 1.0))
+        if total_dispatched < confirmed_qty:
+            db.execute("UPDATE enquiry_items SET dispatched=0, dispatched_date=NULL, updated_at=? WHERE id=?",
+                       (now_str(), item_id))
+    db.commit()
+    flash("Dispatch record deleted.", "success")
+    return redirect(url_for("enquiry_detail", eid=eid))
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Invoices
+# ---------------------------------------------------------------------------
+
+@app.route("/enquiry/<int:eid>/invoices", methods=["POST"])
+@login_required
+def enquiry_invoices_add(eid):
+    db = get_db()
+    enquiry = db.execute("SELECT * FROM enquiries WHERE id = ?", (eid,)).fetchone()
+    if enquiry is None:
+        flash("Enquiry not found.", "error")
+        return redirect(url_for("enquiries"))
+
+    invoice_number = request.form.get("invoice_number", "").strip() or None
+    invoice_date = request.form.get("invoice_date", "").strip() or None
+    invoice_amount_raw = request.form.get("invoice_amount", "").strip()
+    payment_terms = request.form.get("payment_terms", "").strip() or None
+    notes = request.form.get("notes", "").strip() or None
+    try:
+        invoice_amount = float(invoice_amount_raw) if invoice_amount_raw else None
+    except ValueError:
+        invoice_amount = None
+    ts = now_str()
+    cur = db.execute(
+        """INSERT INTO invoices (enquiry_id, invoice_number, invoice_date, invoice_amount, payment_terms, notes, is_legacy, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)""",
+        (eid, invoice_number, invoice_date, invoice_amount, payment_terms, notes, ts, ts),
+    )
+    db.commit()
+    log_audit("invoice_add", "invoice", cur.lastrowid,
+              new_values={"enquiry_id": eid, "invoice_number": invoice_number, "invoice_amount": invoice_amount})
+    flash("Invoice added.", "success")
+    return redirect(url_for("enquiry_detail", eid=eid))
+
+
+@app.route("/enquiry/<int:eid>/invoices/<int:iid>/edit", methods=["POST"])
+@login_required
+def enquiry_invoices_edit(eid, iid):
+    db = get_db()
+    invoice = db.execute("SELECT * FROM invoices WHERE id = ? AND enquiry_id = ?", (iid, eid)).fetchone()
+    if invoice is None:
+        flash("Invoice not found.", "error")
+        return redirect(url_for("enquiry_detail", eid=eid))
+    invoice_number = request.form.get("invoice_number", "").strip() or None
+    invoice_date = request.form.get("invoice_date", "").strip() or None
+    invoice_amount_raw = request.form.get("invoice_amount", "").strip()
+    payment_terms = request.form.get("payment_terms", "").strip() or None
+    notes = request.form.get("notes", "").strip() or None
+    try:
+        invoice_amount = float(invoice_amount_raw) if invoice_amount_raw else None
+    except ValueError:
+        invoice_amount = None
+    ts = now_str()
+    db.execute(
+        "UPDATE invoices SET invoice_number=?, invoice_date=?, invoice_amount=?, payment_terms=?, notes=?, updated_at=? WHERE id=?",
+        (invoice_number, invoice_date, invoice_amount, payment_terms, notes, ts, iid),
+    )
+    db.commit()
+    log_audit("invoice_edit", "invoice", iid,
+              new_values={"invoice_number": invoice_number, "invoice_amount": invoice_amount})
+    flash("Invoice updated.", "success")
+    return redirect(url_for("enquiry_detail", eid=eid))
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Quotations
+# ---------------------------------------------------------------------------
+
+@app.route("/enquiry/<int:eid>/quotation/save", methods=["POST"])
+@login_required
+def enquiry_quotation_save(eid):
+    db = get_db()
+    enquiry = db.execute("SELECT * FROM enquiries WHERE id = ?", (eid,)).fetchone()
+    if enquiry is None:
+        flash("Enquiry not found.", "error")
+        return redirect(url_for("enquiries"))
+
+    items = db.execute("SELECT * FROM enquiry_items WHERE enquiry_id = ? ORDER BY id", (eid,)).fetchall()
+    settings = get_settings()
+    user = get_current_user()
+    ts = now_str()
+
+    # Determine next version number
+    max_version = db.execute(
+        "SELECT COALESCE(MAX(version), 0) v FROM quotations WHERE enquiry_id = ?", (eid,)
+    ).fetchone()["v"]
+    new_version = max_version + 1
+
+    # Mark any prior drafts as superseded
+    db.execute(
+        "UPDATE quotations SET status='superseded', updated_at=? WHERE enquiry_id=? AND status='draft'",
+        (ts, eid),
+    )
+
+    # Build customer snapshot
+    customer_snapshot = json.dumps({
+        "name": enquiry["customer_name"],
+        "company": enquiry["company_name"] or "",
+        "phone": enquiry["phone"],
+        "email": enquiry["email"] or "",
+    })
+
+    payment_terms = request.form.get("payment_terms", "").strip() or enquiry["payment_terms"] or None
+    delivery_date = request.form.get("delivery_date", "").strip() or enquiry["delivery_date"] or None
+    notes = request.form.get("notes", "").strip() or None
+    advance_pct_raw = request.form.get("advance_pct", "").strip()
+    try:
+        advance_pct = float(advance_pct_raw) if advance_pct_raw else None
+    except ValueError:
+        advance_pct = None
+    if advance_pct is None:
+        advance_pct = _advance_pct(settings)
+    balance_days_raw = request.form.get("balance_days", "").strip()
+    try:
+        balance_days = int(balance_days_raw) if balance_days_raw else None
+    except ValueError:
+        balance_days = None
+    if balance_days is None:
+        try:
+            balance_days = int(settings.get("balance_days", "30"))
+        except (ValueError, TypeError):
+            balance_days = 30
+
+    total_value = sum(
+        _to_float(i["rate"]) * _to_float(i["quantity"], 1.0)
+        for i in items
+    )
+
+    cur = db.execute(
+        """INSERT INTO quotations
+           (enquiry_id, version, status, created_by_user_id, created_by_name, customer_snapshot,
+            payment_terms, advance_pct, balance_days, delivery_date, notes, total_value, created_at, updated_at)
+           VALUES (?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (eid, new_version, user["id"] if user else None, user["name"] if user else None,
+         customer_snapshot, payment_terms, advance_pct, balance_days,
+         delivery_date, notes, round(total_value, 2), ts, ts),
+    )
+    qid = cur.lastrowid
+
+    for idx, item in enumerate(items):
+        db.execute(
+            """INSERT INTO quotation_items
+               (quotation_id, enquiry_item_id, product_category, specs, quantity, unit, rate, rate_unit, line_value, sort_order)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (qid, item["id"], item["product_category"], item["specs"],
+             item["quantity"], item["rate_unit"], item["rate"], item["rate_unit"],
+             round(_to_float(item["rate"]) * _to_float(item["quantity"], 1.0), 2),
+             idx),
+        )
+
+    db.commit()
+    log_audit("quotation_save", "quotation", qid,
+              new_values={"enquiry_id": eid, "version": new_version, "total_value": round(total_value, 2)})
+    flash(f"Quotation v{new_version} saved.", "success")
+    return redirect(url_for("enquiry_quotation_view", eid=eid, qid=qid))
+
+
+@app.route("/enquiry/<int:eid>/quotation/<int:qid>")
+@login_required
+def enquiry_quotation_view(eid, qid):
+    db = get_db()
+    enquiry = db.execute("SELECT * FROM enquiries WHERE id = ?", (eid,)).fetchone()
+    if enquiry is None:
+        flash("Enquiry not found.", "error")
+        return redirect(url_for("enquiries"))
+    quotation = db.execute("SELECT * FROM quotations WHERE id = ? AND enquiry_id = ?", (qid, eid)).fetchone()
+    if quotation is None:
+        flash("Quotation not found.", "error")
+        return redirect(url_for("enquiry_detail", eid=eid))
+    q_items = db.execute(
+        "SELECT * FROM quotation_items WHERE quotation_id = ? ORDER BY sort_order", (qid,)
+    ).fetchall()
+    settings = get_settings()
+
+    # Build quote text from snapshot
+    advance_pct = _to_float(quotation["advance_pct"], 25.0)
+    grand_total = round(sum(_to_float(qi["line_value"]) for qi in q_items), 2)
+    advance_amt = round(grand_total * advance_pct / 100, 2)
+    balance_amt = round(grand_total - advance_amt, 2)
+
+    product_lines = []
+    for qi in q_items:
+        rate = _to_float(qi["rate"])
+        quantity = _to_float(qi["quantity"], 1.0) or 1.0
+        rate_disp = int(rate) if rate == int(rate) else rate
+        qty_disp = int(quantity) if quantity == int(quantity) else quantity
+        subtotal = round(rate * quantity, 2)
+        raw_unit = (qi["rate_unit"] or "unit").strip()
+        unit_noun = raw_unit[4:].strip() if raw_unit.lower().startswith("per ") else raw_unit
+        product_lines.append(f"- {qi['product_category'] or 'Product'}: {qty_disp} {unit_noun} x Rs. {inr(rate_disp)} = Rs. {inr(subtotal)}")
+        if qi["specs"]:
+            product_lines.append(f"  Specs: {qi['specs']}")
+
+    # Reconstruct snapshot customer info
+    try:
+        snap = json.loads(quotation["customer_snapshot"]) if quotation["customer_snapshot"] else {}
+    except Exception:
+        snap = {}
+
+    quote_lines = [
+        settings.get("company_name", ""),
+        settings.get("company_location", ""),
+        f"GST: {settings.get('gst_number', '')}",
+        "",
+        f"Quote for: {snap.get('name', enquiry['customer_name'])}" +
+            (f" ({snap.get('company', '')})" if snap.get("company") else ""),
+        f"Quotation v{quotation['version']}",
+        "",
+        "Products:",
+        *product_lines,
+        "",
+        f"Total: Rs. {inr(grand_total)}",
+        "",
+        f"Advance ({advance_pct:.0f}%): Rs. {inr(advance_amt)}",
+        f"Balance ({100 - advance_pct:.0f}%): Rs. {inr(balance_amt)}",
+        f"Balance due within {quotation['balance_days'] or settings.get('balance_days', '30')} days of delivery",
+        "",
+        f"Delivery: {fdate(quotation['delivery_date']) if quotation['delivery_date'] else 'TBD'}",
+        "",
+        "Bank details:",
+        f"  A/c name: {settings.get('bank_account_name', '')}",
+        f"  A/c no: {settings.get('bank_account_number', '') or 'not set in Settings'}",
+        f"  IFSC: {settings.get('bank_ifsc', '') or 'not set in Settings'}",
+        f"  Bank: {settings.get('bank_name', '') or 'not set in Settings'}",
+    ]
+    quote_text = "\n".join(quote_lines)
+    whatsapp_url = "https://wa.me/?text=" + urlquote(quote_text)
+
+    return render_template(
+        "quotation_view.html",
+        enquiry=enquiry, quotation=quotation, q_items=q_items,
+        quote_text=quote_text, whatsapp_url=whatsapp_url,
+        total=grand_total, advance_amt=advance_amt, balance_amt=balance_amt,
+    )
+
+
+@app.route("/enquiry/<int:eid>/quotation/<int:qid>/mark-sent", methods=["POST"])
+@login_required
+def enquiry_quotation_mark_sent(eid, qid):
+    db = get_db()
+    quotation = db.execute("SELECT * FROM quotations WHERE id = ? AND enquiry_id = ?", (qid, eid)).fetchone()
+    if quotation is None:
+        flash("Quotation not found.", "error")
+        return redirect(url_for("enquiry_detail", eid=eid))
+
+    sent_date = request.form.get("sent_date", "").strip() or today_ist().isoformat()
+    settings = get_settings()
+    followup_days = int(_to_float(settings.get("followup_days_after_sent", "3"), 3) or 3)
+    try:
+        followup_date = _next_working_days(sent_date, followup_days).isoformat()
+    except Exception:
+        followup_date = _next_working_days(today_ist(), followup_days).isoformat()
+
+    ts = now_str()
+    db.execute(
+        "UPDATE quotations SET status='sent', sent_date=?, updated_at=? WHERE id=?",
+        (sent_date, ts, qid),
+    )
+    db.execute(
+        "UPDATE enquiries SET status='quotation_sent', next_followup_date=?, updated_at=? WHERE id=?",
+        (followup_date, ts, eid),
+    )
+    db.commit()
+    log_audit("quotation_mark_sent", "quotation", qid,
+              new_values={"enquiry_id": eid, "sent_date": sent_date, "version": quotation["version"]})
+    flash(f"Quotation v{quotation['version']} marked as sent. Follow-up suggested for {fdate(followup_date)}.", "success")
+    return redirect(url_for("enquiry_quotation_view", eid=eid, qid=qid))
+
+
+@app.route("/enquiry/<int:eid>/quotation/<int:qid>/confirm", methods=["POST"])
+@login_required
+def enquiry_quotation_confirm(eid, qid):
+    """Redirect to confirm-order form pre-populated from this quotation."""
+    return redirect(url_for("enquiry_detail", eid=eid) + f"#confirm-order?qid={qid}")
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Follow-ups view
+# ---------------------------------------------------------------------------
+
+@app.route("/followups")
+@login_required
+def followups_page():
+    db = get_db()
+    today_str = today_ist().isoformat()
+    upcoming_limit = (today_ist() + timedelta(days=7)).isoformat()
+
+    # Get enquiries with next_followup_date set, not lost/confirmed
+    def _get_fu_enquiries(condition, params=()):
+        return db.execute(
+            f"""SELECT e.*, e.next_followup_date
+                FROM enquiries e
+                WHERE e.next_followup_date IS NOT NULL AND e.next_followup_date != ''
+                  AND e.status NOT IN ('lost', 'confirmed', 'partially_confirmed')
+                  AND {condition}
+                ORDER BY e.next_followup_date ASC""",
+            params,
+        ).fetchall()
+
+    overdue = _get_fu_enquiries("e.next_followup_date < ?", (today_str,))
+    due_today = _get_fu_enquiries("e.next_followup_date = ?", (today_str,))
+    upcoming = _get_fu_enquiries(
+        "e.next_followup_date > ? AND e.next_followup_date <= ?",
+        (today_str, upcoming_limit),
+    )
+    return render_template(
+        "followups.html",
+        overdue=overdue, due_today=due_today, upcoming=upcoming,
+        today_str=today_str,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Historical enquiry reconciliation
+# ---------------------------------------------------------------------------
+
+@app.route("/reconcile/enquiries")
+@login_required
+@admin_required
+def reconcile_enquiries():
+    db = get_db()
+    status_filter = request.args.get("status", "")
+    partner_filter = request.args.get("partner", "").strip()
+    age_min = request.args.get("age_min", "").strip()
+    age_max = request.args.get("age_max", "").strip()
+
+    today_str = today_ist().isoformat()
+    conditions = [
+        "e.is_legacy = 1",
+        "e.id NOT IN (SELECT enquiry_id FROM enquiry_reviews)",
+    ]
+    params = []
+
+    if status_filter:
+        conditions.append("e.status = ?")
+        params.append(status_filter)
+    if partner_filter:
+        conditions.append("e.partner_name LIKE ?")
+        params.append(f"%{partner_filter}%")
+    if age_min:
+        try:
+            days = int(age_min)
+            cutoff = (today_ist() - timedelta(days=days)).isoformat()
+            conditions.append("e.enquiry_date <= ?")
+            params.append(cutoff)
+        except ValueError:
+            pass
+    if age_max:
+        try:
+            days = int(age_max)
+            cutoff = (today_ist() - timedelta(days=days)).isoformat()
+            conditions.append("e.enquiry_date >= ?")
+            params.append(cutoff)
+        except ValueError:
+            pass
+
+    where = "WHERE " + " AND ".join(conditions) if conditions else ""
+    enquiries_list = db.execute(
+        f"SELECT e.* FROM enquiries e {where} ORDER BY e.enquiry_date ASC",
+        params,
+    ).fetchall()
+
+    # Build result with computed fields
+    results = []
+    for e in enquiries_list:
+        items = db.execute("SELECT * FROM enquiry_items WHERE enquiry_id = ?", (e["id"],)).fetchall()
+        categories = [i["product_category"] for i in items if i["product_category"]]
+        if len(categories) > 2:
+            product_summary = f"{categories[0]}, {categories[1]} +{len(categories) - 2} more"
+        else:
+            product_summary = ", ".join(categories) if categories else "-"
+        quoted_value = sum(
+            _to_float(i["rate"]) * _to_float(i["quantity"], 1.0)
+            for i in items
+        )
+        try:
+            enq_date = date.fromisoformat(str(e["enquiry_date"] or today_str)[:10])
+            age_days = (today_ist() - enq_date).days
+        except ValueError:
+            age_days = 0
+        results.append({
+            "e": e,
+            "product_summary": product_summary,
+            "quoted_value": round(quoted_value, 2),
+            "age_days": age_days,
+        })
+
+    lost_reasons = db.execute("SELECT * FROM lost_reasons WHERE is_active=1 ORDER BY name").fetchall()
+    partners = db.execute("SELECT DISTINCT partner_name FROM enquiries WHERE partner_name IS NOT NULL ORDER BY partner_name").fetchall()
+
+    return render_template(
+        "reconcile_enquiries.html",
+        results=results, lost_reasons=lost_reasons, partners=partners,
+        status_filter=status_filter, partner_filter=partner_filter,
+        age_min=age_min, age_max=age_max,
+    )
+
+
+@app.route("/reconcile/enquiries/<int:eid>/review", methods=["POST"])
+@login_required
+@admin_required
+def reconcile_enquiry_review(eid):
+    db = get_db()
+    enquiry = db.execute("SELECT * FROM enquiries WHERE id = ?", (eid,)).fetchone()
+    if enquiry is None:
+        flash("Enquiry not found.", "error")
+        return redirect(url_for("reconcile_enquiries"))
+
+    action = request.form.get("action", "").strip()
+    valid_actions = ("still_active", "followup_required", "postponed", "lost", "converted", "duplicate")
+    if action not in valid_actions:
+        flash("Invalid action.", "error")
+        return redirect(url_for("reconcile_enquiries"))
+
+    notes = request.form.get("notes", "").strip() or None
+    linked_enquiry_id = request.form.get("linked_enquiry_id", "").strip() or None
+    if linked_enquiry_id:
+        try:
+            linked_enquiry_id = int(linked_enquiry_id)
+        except ValueError:
+            linked_enquiry_id = None
+
+    ts = now_str()
+    user = get_current_user()
+    resolved_by = user["name"] if user else None
+
+    # Update enquiry status based on review action
+    if action == "lost":
+        lost_reason_id = request.form.get("lost_reason_id", "").strip() or None
+        if lost_reason_id:
+            try:
+                lost_reason_id = int(lost_reason_id)
+            except ValueError:
+                lost_reason_id = None
+        db.execute("UPDATE enquiries SET status='lost', lost_reason_id=?, updated_at=? WHERE id=?",
+                   (lost_reason_id, ts, eid))
+    elif action == "postponed":
+        postponed_until = request.form.get("postponed_until", "").strip() or None
+        db.execute("UPDATE enquiries SET status='postponed', postponed_until=?, updated_at=? WHERE id=?",
+                   (postponed_until, ts, eid))
+    elif action in ("still_active", "followup_required"):
+        db.execute("UPDATE enquiries SET status='qualified', updated_at=? WHERE id=?", (ts, eid))
+    # 'converted' and 'duplicate' just log the review without changing status
+
+    # Insert review record
+    db.execute(
+        """INSERT INTO enquiry_reviews (enquiry_id, action, resolved_by, resolved_at, notes, linked_enquiry_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (eid, action, resolved_by, ts, notes, linked_enquiry_id, ts),
+    )
+    db.commit()
+    log_audit("enquiry_review", "enquiry", eid,
+              new_values={"action": action, "resolved_by": resolved_by})
+    flash(f"Enquiry review saved: {action}.", "success")
+    return redirect(url_for("reconcile_enquiries"))
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Updated enquiry list with extra filters
+# ---------------------------------------------------------------------------
+
+def _query_enquiries(q, product_filter, delivery_from, delivery_to, sort, sort_dir, bucket="active",
+                     status_filter="", partner_filter="", salesperson_id="", followup_due="", source_filter=""):
+    """Extended in Phase 3 to support status, partner, salesperson, followup_due, source filters.
+    Backward-compatible: extra params default to empty string."""
+    db = get_db()
+    clauses = []
+    params = []
+    if q:
+        clauses.append("(customer_name LIKE ? OR company_name LIKE ?)")
+        params += [f"%{q}%", f"%{q}%"]
+    if delivery_from:
+        clauses.append("delivery_date >= ?")
+        params.append(delivery_from)
+    if delivery_to:
+        clauses.append("delivery_date <= ?")
+        params.append(delivery_to)
+    if status_filter:
+        clauses.append("status = ?")
+        params.append(status_filter)
+    if partner_filter:
+        clauses.append("partner_name LIKE ?")
+        params.append(f"%{partner_filter}%")
+    if salesperson_id:
+        try:
+            clauses.append("salesperson_id = ?")
+            params.append(int(salesperson_id))
+        except (ValueError, TypeError):
+            pass
+    if source_filter:
+        try:
+            clauses.append("enquiry_source_id = ?")
+            params.append(int(source_filter))
+        except (ValueError, TypeError):
+            pass
+
+    today_str = today_ist().isoformat()
+    upcoming_limit = (today_ist() + timedelta(days=7)).isoformat()
+    if followup_due == "today":
+        clauses.append("next_followup_date = ?")
+        params.append(today_str)
+    elif followup_due == "overdue":
+        clauses.append("next_followup_date < ?")
+        params.append(today_str)
+    elif followup_due == "upcoming":
+        clauses.append("next_followup_date >= ?")
+        clauses.append("next_followup_date <= ?")
+        params.append(today_str)
+        params.append(upcoming_limit)
+
+    cutoff = (today_ist() - timedelta(days=ARCHIVE_DAYS)).isoformat()
+    if bucket == "archive":
+        clauses.append("enquiry_date < ?")
+        params.append(cutoff)
+    else:
+        clauses.append("(enquiry_date IS NULL OR enquiry_date >= ?)")
+        params.append(cutoff)
+
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    rows = db.execute(
+        f"SELECT * FROM enquiries {where} ORDER BY enquiry_date DESC, created_at DESC", params
+    ).fetchall()
+
+    results = []
+    for e in rows:
+        items = db.execute("SELECT * FROM enquiry_items WHERE enquiry_id = ?", (e["id"],)).fetchall()
+        # Phase 3: show enquiries regardless of confirmation status (old logic excluded confirmed)
+        # We now keep enquiries in the list even if confirmed; use status filter to narrow.
+        # For backward compat with the archive/active pages, still exclude fully-confirmed
+        # enquiries from the main list (they go to Orders), UNLESS a status filter is set.
+        if not status_filter and any(i["confirmed"] for i in items):
+            continue
+        categories = [i["product_category"] for i in items if i["product_category"]]
+        if product_filter and product_filter not in categories:
+            continue
+        if len(categories) > 2:
+            product_summary = f"{categories[0]}, {categories[1]} +{len(categories) - 2} more"
+        else:
+            product_summary = ", ".join(categories) if categories else "-"
+        quoted_value = sum(
+            _to_float(i["rate"]) * _to_float(i["quantity"], 1.0)
+            for i in items
+        )
+        results.append({
+            "e": e,
+            "product_summary": product_summary,
+            "confirmed": any(i["confirmed"] for i in items),
+            "quoted_value": round(quoted_value, 2),
+        })
+
+    sort_keys = {
+        "customer": lambda r: (r["e"]["customer_name"] or "").lower(),
+        "enquiry_date": lambda r: r["e"]["enquiry_date"] or "",
+        "product": lambda r: r["product_summary"].lower(),
+        "delivery": lambda r: r["e"]["delivery_date"] or "9999-99-99",
+    }
+    if sort in sort_keys:
+        results.sort(key=sort_keys[sort], reverse=(sort_dir == "desc"))
+    return results
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>Reconcile Historical Enquiries</h2>
+<p class="muted">These are legacy enquiries that have not yet been reviewed. Classify each one to keep your pipeline accurate.</p>
+
+<form method="GET" action="{{ url_for('reconcile_enquiries') }}" style="display:flex;gap:0.75rem;flex-wrap:wrap;margin-bottom:1.5rem">
+  <select name="status">
+    <option value="">All statuses</option>
+    {% for s in ['qualified','quotation_sent','follow_up','postponed','lost','confirmed','partially_confirmed'] %}
+    <option value="{{ s }}" {{ 'selected' if status_filter == s else '' }}>{{ s }}</option>
+    {% endfor %}
+  </select>
+  <select name="partner">
+    <option value="">All partners</option>
+    {% for p in partners %}
+    <option value="{{ p.partner_name }}" {{ 'selected' if partner_filter == p.partner_name else '' }}>{{ p.partner_name }}</option>
+    {% endfor %}
+  </select>
+  <input type="number" name="age_min" placeholder="Min age (days)" value="{{ age_min }}" style="width:140px">
+  <input type="number" name="age_max" placeholder="Max age (days)" value="{{ age_max }}" style="width:140px">
+  <button type="submit" class="btn">Filter</button>
+  <a href="{{ url_for('reconcile_enquiries') }}" class="btn btn-secondary">Clear</a>
+</form>
+
+<p class="muted">Showing {{ results|length }} enquiries awaiting review (oldest first).</p>
+
+{% if results %}
+<table class="data-table">
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Customer</th>
+      <th>Partner</th>
+      <th>Enquiry Date</th>
+      <th>Age</th>
+      <th>Products</th>
+      <th>Quoted Value</th>
+      <th>Status</th>
+      <th>Classify</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for r in results %}
+    <tr>
+      <td><a href="{{ url_for('enquiry_detail', eid=r.e.id) }}">#{{ r.e.id }}</a></td>
+      <td>{{ r.e.customer_name }}{% if r.e.company_name %}<br><small class="muted">{{ r.e.company_name }}</small>{% endif %}</td>
+      <td>{{ r.e.partner_name }}</td>
+      <td>{{ r.e.enquiry_date | fdate }}</td>
+      <td>{{ r.age_days }}d</td>
+      <td>{{ r.product_summary }}</td>
+      <td>Rs. {{ r.quoted_value | inr }}</td>
+      <td><span class="status-badge status-{{ r.e.status or 'qualified' }}">{{ r.e.status or 'qualified' }}</span></td>
+      <td>
+        <details>
+          <summary class="btn btn-sm">Classify</summary>
+          <div style="padding:0.75rem;background:#f8f9fa;border-radius:6px;min-width:300px;margin-top:0.5rem">
+            <form method="POST" action="{{ url_for('reconcile_enquiry_review', eid=r.e.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <div style="margin-bottom:0.5rem">
+                <label><strong>Action:</strong></label><br>
+                <select name="action" required onchange="toggleReviewFields(this, {{ r.e.id }})">
+                  <option value="">-- Select --</option>
+                  <option value="still_active">Still active</option>
+                  <option value="followup_required">Follow-up required</option>
+                  <option value="postponed">Postponed</option>
+                  <option value="lost">Lost</option>
+                  <option value="converted">Converted</option>
+                  <option value="duplicate">Duplicate</option>
+                </select>
+              </div>
+              <div id="review_lost_{{ r.e.id }}" style="display:none;margin-bottom:0.5rem">
+                <label>Lost reason:
+                  <select name="lost_reason_id">
+                    <option value="">-- Select --</option>
+                    {% for lr in lost_reasons %}
+                    <option value="{{ lr.id }}">{{ lr.name }}</option>
+                    {% endfor %}
+                  </select>
+                </label>
+              </div>
+              <div id="review_postponed_{{ r.e.id }}" style="display:none;margin-bottom:0.5rem">
+                <label>Postponed until:
+                  <input type="date" name="postponed_until">
+                </label>
+              </div>
+              <div id="review_linked_{{ r.e.id }}" style="display:none;margin-bottom:0.5rem">
+                <label>Linked enquiry #:
+                  <input type="number" name="linked_enquiry_id" placeholder="Enquiry ID">
+                </label>
+              </div>
+              <div style="margin-bottom:0.5rem">
+                <label>Notes:<br>
+                  <textarea name="notes" rows="2" style="width:100%"></textarea>
+                </label>
+              </div>
+              <button type="submit" class="btn btn-sm">Save Review</button>
+            </form>
+          </div>
+        </details>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">No legacy enquiries awaiting review.</p>
+{% endif %}
+
+<style>
+.status-badge { padding: 2px 8px; border-radius: 999px; font-size: 0.8em; font-weight: 600; }
+.status-qualified,.status- { background: #e8f4fd; color: #0a6ebd; }
+.status-quotation_sent { background: #fff3cd; color: #856404; }
+.status-follow_up { background: #d1ecf1; color: #0c5460; }
+.status-postponed { background: #f8d7da; color: #842029; }
+.status-lost { background: #f5c2c7; color: #58151c; }
+.status-confirmed { background: #d1e7dd; color: #0a3622; }
+.status-partially_confirmed { background: #cfe2ff; color: #084298; }
+details summary { cursor: pointer; }
+</style>
+
+<script>
+function toggleReviewFields(sel, eid) {
+  document.getElementById('review_lost_' + eid).style.display = sel.value === 'lost' ? 'block' : 'none';
+  document.getElementById('review_postponed_' + eid).style.display = sel.value === 'postponed' ? 'block' : 'none';
+  document.getElementById('review_linked_' + eid).style.display = sel.value === 'duplicate' ? 'block' : 'none';
+}
+</script>
+{% endblock %}

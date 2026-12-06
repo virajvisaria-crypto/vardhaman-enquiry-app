@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>Follow-ups</h2>
+
+{% macro fu_table(title, rows, badge_class) %}
+<section class="card" style="margin-bottom:1.5rem">
+  <h3 style="margin:0 0 1rem">{{ title }} <span class="badge badge-{{ badge_class }}">{{ rows|length }}</span></h3>
+  {% if rows %}
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>Customer</th>
+        <th>Partner</th>
+        <th>Follow-up Date</th>
+        <th>Status</th>
+        <th>Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for e in rows %}
+      <tr>
+        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}">#{{ e.id }}</a></td>
+        <td>{{ e.customer_name }}{% if e.company_name %} <small class="muted">({{ e.company_name }})</small>{% endif %}</td>
+        <td>{{ e.partner_name }}</td>
+        <td>{{ e.next_followup_date | fdate }}</td>
+        <td><span class="status-badge status-{{ e.status or 'qualified' }}">{{ e.status or 'qualified' }}</span></td>
+        <td>
+          <a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="btn btn-sm">View</a>
+          <form method="POST" action="{{ url_for('enquiry_action', eid=e.id) }}" style="display:inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="action" value="record_followup">
+            <input type="hidden" name="outcome" value="noted">
+            <button type="submit" class="btn btn-sm btn-secondary">Record Follow-up</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">None.</p>
+  {% endif %}
+</section>
+{% endmacro %}
+
+{{ fu_table("Overdue Follow-ups", overdue, "error") }}
+{{ fu_table("Due Today", due_today, "warning") }}
+{{ fu_table("Upcoming (next 7 days)", upcoming, "info") }}
+
+<style>
+.status-badge { padding: 2px 8px; border-radius: 999px; font-size: 0.8em; font-weight: 600; }
+.status-qualified { background: #e8f4fd; color: #0a6ebd; }
+.status-quotation_sent { background: #fff3cd; color: #856404; }
+.status-follow_up { background: #d1ecf1; color: #0c5460; }
+.status-postponed { background: #f8d7da; color: #842029; }
+.status-lost { background: #f5c2c7; color: #58151c; }
+.status-confirmed { background: #d1e7dd; color: #0a3622; }
+.status-partially_confirmed { background: #cfe2ff; color: #084298; }
+.badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:0.8em; }
+.badge-error { background:#f8d7da; color:#842029; }
+.badge-warning { background:#fff3cd; color:#856404; }
+.badge-info { background:#d1ecf1; color:#0c5460; }
+</style>
+{% endblock %}

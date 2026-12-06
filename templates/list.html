@@ -39,8 +39,49 @@
   <label class="f-date">Delivery to
     <input type="date" name="delivery_to" value="{{ delivery_to }}">
   </label>
+  {% if not archive %}
+  <label>Status
+    <select name="status">
+      <option value="">All</option>
+      {% for s in ['qualified','quotation_sent','follow_up','postponed','lost','partially_confirmed','confirmed'] %}
+      <option value="{{ s }}" {{ 'selected' if status_filter == s }}>{{ s }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Partner
+    <input type="text" name="partner" value="{{ partner_filter or '' }}" placeholder="Partner name" style="width:120px">
+  </label>
+  {% if all_salespeople %}
+  <label>Salesperson
+    <select name="salesperson_id">
+      <option value="">All</option>
+      {% for sp in all_salespeople %}
+      <option value="{{ sp.id }}" {{ 'selected' if salesperson_id|string == sp.id|string }}>{{ sp.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endif %}
+  <label>Follow-up due
+    <select name="followup_due">
+      <option value="">Any</option>
+      <option value="overdue" {{ 'selected' if followup_due == 'overdue' }}>Overdue</option>
+      <option value="today" {{ 'selected' if followup_due == 'today' }}>Today</option>
+      <option value="upcoming" {{ 'selected' if followup_due == 'upcoming' }}>Next 7 days</option>
+    </select>
+  </label>
+  {% if all_sources %}
+  <label>Source
+    <select name="source">
+      <option value="">All</option>
+      {% for src in all_sources %}
+      <option value="{{ src.id }}" {{ 'selected' if source_filter|string == src.id|string }}>{{ src.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endif %}
+  {% endif %}
   <button type="submit" class="btn btn-primary">Filter</button>
-  {% if q or product_filter or delivery_from or delivery_to %}
+  {% if q or product_filter or delivery_from or delivery_to or status_filter or partner_filter or salesperson_id or followup_due or source_filter %}
   <a href="{{ url_for('enquiries_archive') if archive else url_for('enquiries') }}" class="btn">Clear</a>
   {% endif %}
 </form>
@@ -55,6 +96,8 @@
         <th><a href="{{ sort_link('product') }}" class="sort-link">Product{% if sort == 'product' %} {{ '↑' if sort_dir == 'asc' else '↓' }}{% endif %}</a></th>
         <th>Partner</th>
         <th class="nowrap"><a href="{{ sort_link('delivery') }}" class="sort-link">Delivery{% if sort == 'delivery' %} {{ '↑' if sort_dir == 'asc' else '↓' }}{% endif %}</a></th>
+        <th>Status</th>
+        <th>Follow-up</th>
         <th></th>
       </tr>
     </thead>
@@ -70,7 +113,11 @@
         <td class="cell-prod" data-label="Product">{{ row.product_summary }}</td>
         <td data-label="Partner">{{ e.partner_name }}</td>
         <td class="cell-date" data-label="Delivery">{{ e.delivery_date|fdate }}</td>
-        <td class="nowrap"><a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="link-quiet">View</a></td>
+        <td><span class="status-badge status-{{ e.status or 'qualified' }}">{{ e.status or 'qualified' }}</span></td>
+        <td class="cell-date">{{ e.next_followup_date|fdate if e.next_followup_date else '-' }}</td>
+        <td class="nowrap">
+          <a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="link-quiet">View</a>
+        </td>
       </tr>
       {% endfor %}
     </tbody>
@@ -79,4 +126,15 @@
 {% else %}
 <p class="empty-state">{{ 'Nothing in the archive.' if archive else 'No enquiries match these filters.' }}</p>
 {% endif %}
+
+<style>
+.status-badge { padding: 1px 7px; border-radius: 999px; font-size: 0.8em; font-weight: 600; white-space:nowrap; }
+.status-qualified,.status- { background: #e8f4fd; color: #0a6ebd; }
+.status-quotation_sent { background: #fff3cd; color: #856404; }
+.status-follow_up { background: #d1ecf1; color: #0c5460; }
+.status-postponed { background: #f8d7da; color: #842029; }
+.status-lost { background: #f5c2c7; color: #58151c; }
+.status-confirmed { background: #d1e7dd; color: #0a3622; }
+.status-partially_confirmed { background: #cfe2ff; color: #084298; }
+</style>
 {% endblock %}

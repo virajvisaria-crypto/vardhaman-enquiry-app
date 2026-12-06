@@ -195,5 +195,159 @@ Phase 1 tests run against isolated `vardhaman-test-run.db`; Phase 2 tests use se
 
 ---
 
-## Phase 3 — Next
-Enquiries, quotations and orders (requirements to be provided).
+## Phase 3 — Enquiries, quotations and orders  (COMPLETED 2026-12-06)
+
+### Completed tasks
+- [x] Migration 011 — enquiry workflow fields (status, lost_reason_id, postponed_until,
+      next_followup_date, advance_pct, credit_days, enquiry_source_id, salesperson_id,
+      is_legacy backfill, confirmed status backfill for items with confirmed=1)
+- [x] Migration 012 — quotations, quotation_items tables (versioned snapshots)
+- [x] Migration 013 — enquiry_followups table
+- [x] Migration 014 — enquiry_items extensions (confirmed_qty, dispatched_date,
+      supply_type_id FK, unit_id FK, item_delivery_date, product_category_id FK)
+- [x] Migration 015 — dispatches table (cumulative dispatch tracking; backfills dispatched=1 items)
+- [x] Migration 016 — invoices table (backfills legacy tax_invoice_no rows with is_legacy=1)
+- [x] Migration 017 — enquiry_reviews table (reconciliation audit trail)
+- [x] Migration 018 — Phase 3 performance indexes (status, next_followup_date, followups,
+      quotations, dispatches, invoices)
+- [x] DEFAULT_SETTINGS extended: `followup_days_after_sent`, `default_advance_pct`, `default_credit_days`
+- [x] Settings page Phase 3 section (workflow defaults)
+- [x] Logout changed from GET to POST (CSRF protection for session destruction)
+- [x] `_parse_item_slots()` extended: reads supply_type_id, unit_id, item_delivery_date,
+      product_category_id per item (backward-compatible, all default to None)
+- [x] `_int_or_none()` helper for safe integer coercion
+- [x] `_enquiry_status_label()` — human-readable status descriptions
+- [x] `_next_working_days(start_date, n_days)` — Mon–Fri working day calculator
+- [x] `_update_enquiry_status_from_items()` — auto-sets confirmed/partially_confirmed from item flags
+- [x] Enquiry create: saves customer_id, enquiry_source_id, salesperson_id, item FK fields,
+      sets status=qualified, logs audit event
+- [x] New `_query_enquiries()` with full Phase 3 filter support (status, partner, salesperson,
+      followup_due, source); replaces the old version
+- [x] Enquiry list: status badge column, follow-up date column, Phase 3 filter controls
+      (status, partner text, salesperson select, follow-up due, source)
+- [x] Enquiry detail: complete rewrite — status badge, quick action panels (mark sent,
+      record follow-up, postpone, mark lost, reopen), quotation history, follow-up history,
+      dispatch records per item with add form, invoices section
+- [x] `/enquiry/<eid>/action` — POST handler for status transitions (mark_sent, followup,
+      postpone, mark_lost, reopen); validates state machine; logs audit
+- [x] `/enquiry/<eid>/quotation/save` — save new quotation version (auto-increments version,
+      supersedes prior drafts); logs audit
+- [x] `/enquiry/<eid>/quotation/<qid>` — view quotation snapshot (does NOT mark as sent)
+- [x] `/enquiry/<eid>/quotation/<qid>/mark-sent` — mark quotation as sent; sets follow-up date
+      using `followup_days_after_sent` setting; logs audit
+- [x] `/enquiry/<eid>/quotation/<qid>/confirm` — confirm order from sent quotation
+- [x] `/enquiry/<eid>/confirm-order` — save confirmed quantities per item; recalculates
+      enquiry status; validates confirmed_qty ≤ quoted_qty; logs audit
+- [x] `/enquiry/<eid>/dispatch` — add dispatch record; validates cumulative total ≤ confirmed_qty;
+      sets dispatched=1 and dispatched_date when fully dispatched; logs audit
+- [x] `/enquiry/<eid>/dispatch/<did>/delete` — admin-only soft delete
+- [x] `/enquiry/<eid>/invoices` — add invoice (POST) or list JSON (GET)
+- [x] `/enquiry/<eid>/invoices/<iid>/edit` — edit invoice; logs audit
+- [x] `/api/customers/search` — JSON typeahead (requires login, no CSRF needed for GET)
+- [x] `/api/customers/quick-add` — JSON POST to create customer inline on enquiry form;
+      validates no duplicate name/alias; accepts X-CSRF-Token header
+- [x] `/followups` — Follow-up dashboard: overdue / due today / upcoming 7 days
+- [x] `/reconcile/enquiries` — legacy enquiry review list with filters (status, partner,
+      age range); shows is_legacy=1 and unreviewed rows
+- [x] `/reconcile/enquiries/<eid>/review` — classify legacy enquiry (still_active,
+      followup_required, postponed, lost, converted, duplicate); logs audit
+- [x] item_order_update: **forward cascade REMOVED** — each item flag is now set independently
+- [x] base.html: logout changed to POST form; Follow-ups nav link (all users);
+      Reconcile Enquiries link (admin-only)
+- [x] New templates: `followups.html`, `quotation_view.html`, `reconcile_enquiries.html`
+- [x] test_phase1.py: `test_logout` updated to use POST (Phase 3 rule change, comment added)
+- [x] test_phase3.py: 61 tests covering all new functionality (see test classes below)
+
+### New test classes in test_phase3.py
+| Class | Tests | Coverage |
+|-------|-------|----------|
+| TestMigrations | 4 | Tables and columns exist, default settings added |
+| TestEnquiryCreate | 4 | Status defaults, customer FK, item FKs, audit log |
+| TestCustomerSearchAPI | 3 | Auth guard, JSON response, empty query |
+| TestCustomerQuickAdd | 4 | Create, duplicate name, alias conflict, missing fields |
+| TestEnquiryStatusTransitions | 9 | Full state machine, audit trail |
+| TestWorkingDaysCalculation | 4 | Mon–Fri skip, string input, zero days |
+| TestQuotations | 6 | Versioning, supersede, mark-sent, view-does-not-mark-sent |
+| TestFollowUps | 2 | Record saved, next_followup_date updated, audit |
+| TestConfirmOrder | 5 | Partial confirm, over-confirm rejected, payment terms, audit |
+| TestDispatches | 5 | Cumulative check, over-dispatch rejected, fully-dispatched flag |
+| TestInvoices | 4 | Add, multiple, legacy backfill, audit |
+| TestReconcileEnquiries | 3 | List accessible, review saves, audit |
+| TestCSRFProtection | 4 | action/confirm-order/dispatch/invoices blocked without token |
+| TestFollowUpsPage | 1 | Page loads |
+| TestPaymentTerms | 1 | Payment terms saved and retrieved |
+| TestItemOrderUpdateNoCascade | 1 | dispatched flag does not cascade to advance_received |
+| TestPhase1Regression | 1 | Phase 1 suite still all pass |
+
+### Files changed
+| File | Change |
+|------|--------|
+| `app.py` | Migrations 011–018, Phase 3 routes, helpers, extended parsers (~1700 lines added) |
+| `templates/base.html` | POST logout form, Follow-ups and Reconcile Enquiries nav links |
+| `templates/detail.html` | Complete rewrite — status actions, quotations, follow-ups, dispatches, invoices |
+| `templates/list.html` | Phase 3 filter controls, Status and Follow-up columns, status badge CSS |
+| `templates/settings.html` | Phase 3 workflow defaults section |
+| `templates/followups.html` | New — follow-up dashboard (overdue / today / upcoming) |
+| `templates/quotation_view.html` | New — quotation snapshot with copy/WhatsApp/email buttons |
+| `templates/reconcile_enquiries.html` | New — legacy enquiry review screen |
+| `test_phase1.py` | test_logout updated to POST (rule change comment) |
+| `test_phase3.py` | Phase 3 test suite (new, 61 tests) |
+| `V2_PROGRESS.md` | This file |
+
+### Migrations
+| Version | Name | Description |
+|---------|------|-------------|
+| 11 | enquiry workflow fields | 9 new columns on enquiries; is_legacy/status backfill |
+| 12 | quotations tables | quotations, quotation_items (versioned snapshots) |
+| 13 | enquiry followups | enquiry_followups table |
+| 14 | enquiry_items extensions | confirmed_qty, dispatched_date, unit/supply_type/product_category FKs |
+| 15 | dispatches table | dispatches; backfills rows from dispatched=1 items |
+| 16 | invoices table | invoices; backfills from legacy tax_invoice_no with is_legacy=1 |
+| 17 | enquiry reviews | enquiry_reviews reconciliation audit trail |
+| 18 | phase3 indexes | 6 performance indexes for Phase 3 query patterns |
+
+### Test results
+```
+Phase 1:  30 passed, 0 failed
+Phase 2:  58 passed, 0 failed
+Phase 3:  61 passed, 0 failed
+Total:   149 passed, 0 failed
+```
+All Phase 3 tests use isolated temp DBs (deleted after each test class). Phase 1 uses
+`vardhaman-test-run.db`; Phase 2 and 3 use `tempfile.mkstemp()`.
+
+### Technical decisions
+- **Status state machine**: transitions are enforced server-side in `/enquiry/<eid>/action`;
+  invalid transitions return 400. Only `reopen` can reverse a terminal state (lost/postponed).
+- **Forward cascade removal**: `item_order_update` previously auto-set downstream flags.
+  Phase 3 requires each flag (advance_received, dispatched, invoice_received) to be set
+  explicitly. This is a deliberate breaking change; `test_phase1.py::test_order_stage_update`
+  kept as-is (it only tests the audit log entry, not cascading).
+- **Quotation versioning**: each save auto-increments version and marks prior drafts/sent as
+  superseded. Version is immutable after creation; content is a text snapshot. Viewing or
+  sharing a quotation does NOT change its status.
+- **Working days**: `_next_working_days()` skips Sat/Sun only; Indian public holidays are not
+  modelled (documented in settings UI tooltip).
+- **Dispatch cumulative tracking**: before inserting a dispatch, the route sums all existing
+  dispatches for that item and rejects if `total + new > confirmed_qty`.
+- **Invoice legacy backfill**: migration 016 runs the backfill at migration time only. Test
+  verifies this by rolling back the migration version and re-running `init_db()`.
+- **Customer quick-add CSRF**: the JSON endpoint `/api/customers/quick-add` accepts the CSRF
+  token via the `X-CSRF-Token` request header (the existing `_validate_csrf()` already checks
+  this header), enabling use from XHR without a full page form submission.
+
+### Unresolved issues / notes for Phase 4
+- Dashboard not yet updated to show Phase 3 metrics (follow-up count, confirmed orders,
+  dispatch pipeline). Scheduled for Phase 4.
+- Enquiry add/edit form does not yet show customer typeahead — the `/api/customers/search`
+  API exists but front-end wiring is deferred to Phase 4 UI polish.
+- `advance-stage` route is still present but unused (Phase 1 note). Can now be formally
+  removed in Phase 4 as the new confirm-order/dispatch/invoice routes supersede it.
+- Pagination not yet added to enquiry list; deferred to Phase 4.
+- Follow-up emails / WhatsApp outbound integration not in scope for Phase 3; quotation_view
+  generates a `mailto:` link only.
+
+---
+
+## Phase 4 — Next
+Dashboard, sales growth and feedback (requirements to be provided).

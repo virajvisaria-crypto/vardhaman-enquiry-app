@@ -263,9 +263,12 @@ def test_login_rate_limit_clears_on_success():
 
 
 def test_logout():
+    # Phase 3: logout is now POST to prevent CSRF logout attacks.
+    # Updated from GET to POST with CSRF token.
     with _app.app.test_client() as c:
+        tok = _csrf_token(c)
         _login(c)
-        resp = c.get("/logout", follow_redirects=True)
+        resp = c.post("/logout", data={"csrf_token": tok}, follow_redirects=True)
         if b"Log in" in resp.data:
             ok("logout clears session and redirects to login")
         else:
