@@ -9,6 +9,7 @@
     <form method="POST" action="{{ url_for('enquiry_delete', eid=enquiry.id) }}" style="display:inline"
           data-confirm="Delete this enquiry for {{ enquiry.customer_name }}? This can't be undone."
           onsubmit="return confirm(this.dataset.confirm);">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button type="submit" class="btn btn-danger">Delete</button>
     </form>
     {% endif %}
@@ -27,6 +28,7 @@
 <h2>Order details</h2>
 <p class="section-hint">One tax invoice for the whole order.</p>
 <form method="POST" action="{{ url_for('enquiry_invoice_update', eid=enquiry.id) }}" class="order-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <div class="form-row">
     <label>Tax invoice no.
       <input type="text" name="tax_invoice_no" value="{{ enquiry.tax_invoice_no or '' }}">
@@ -50,6 +52,7 @@
   {% if item.specs %}<p class="muted small">{{ item.specs }}</p>{% endif %}
 
   <form method="POST" action="{{ url_for('item_order_update', eid=enquiry.id, item_id=item.id) }}" class="order-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="checkbox-row">
       <input type="checkbox" name="confirmed" {{ 'checked' if item.confirmed }}>
       Confirmed

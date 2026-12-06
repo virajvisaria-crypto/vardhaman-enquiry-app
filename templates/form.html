@@ -2,6 +2,7 @@
 {% block content %}
 <h1>{{ 'Edit Enquiry' if enquiry else 'Add Enquiry' }}</h1>
 <form method="POST" class="stacked-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <label>Customer name *
     <input type="text" name="customer_name" required value="{{ enquiry.customer_name if enquiry else '' }}">
   </label>

@@ -11,6 +11,7 @@
   <button class="btn btn-primary" id="copyBtn" onclick="copyQuote()">Copy quote</button>
   <a class="btn" href="{{ whatsapp_url }}" target="_blank" rel="noopener">WhatsApp draft</a>
   <form method="POST" action="{{ url_for('enquiry_quote_email', eid=enquiry.id) }}" style="display:inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit" class="btn">Email quote</button>
   </form>
 </div>

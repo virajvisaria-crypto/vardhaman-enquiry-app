@@ -4,18 +4,36 @@ import smtplib
 import csv
 import io
 import re
+import json
+import secrets
+import time
 import tempfile
+from collections import defaultdict
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
 from email.mime.text import MIMEText
 from functools import wraps
 from urllib.parse import quote as urlquote
 
-from flask import Flask, g, render_template, request, redirect, url_for, session, flash, Response
+from flask import Flask, g, render_template, request, redirect, url_for, session, flash, Response, abort
 from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "dev-only-change-me")
+
+# ---------------------------------------------------------------------------
+# Secret key: fail loudly in production if not explicitly configured.
+# In development (no RAILWAY_ENVIRONMENT), fall back to a dev-only value.
+# ---------------------------------------------------------------------------
+_secret_key = os.environ.get("SECRET_KEY")
+if not _secret_key:
+    if os.environ.get("RAILWAY_ENVIRONMENT"):
+        raise RuntimeError(
+            "SECRET_KEY environment variable must be set in production. "
+            "Generate one with: python -c \"import secrets; print(secrets.token_hex(32))\""
+        )
+    _secret_key = "dev-only-not-for-production"
+
+app.secret_key = _secret_key
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",  # stops other sites from making the browser submit forms here
@@ -254,7 +272,112 @@ def init_db():
         if row is None:
             db.execute("INSERT INTO settings (key, value) VALUES (?, ?)", (k, v))
     db.commit()
+
+    # Run versioned migrations (new features added in V2+)
+    _run_migrations(db)
+
     db.close()
+
+
+# ---------------------------------------------------------------------------
+# Versioned migration framework
+# ---------------------------------------------------------------------------
+
+def _run_migrations(db):
+    """Apply any pending numbered migrations in order. Safe to re-run:
+    each migration is recorded in schema_migrations and skipped thereafter."""
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS schema_migrations (
+            version  INTEGER PRIMARY KEY,
+            name     TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        )"""
+    )
+    db.commit()
+
+    applied = {r[0] for r in db.execute("SELECT version FROM schema_migrations")}
+
+    for version, name, fn in _MIGRATIONS:
+        if version not in applied:
+            fn(db)
+            db.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+                (version, name, datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")),
+            )
+            db.commit()
+
+
+def _migration_001_audit_log(db):
+    """Create the audit_log table for recording important changes."""
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS audit_log (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id     INTEGER,
+            user_name   TEXT,
+            timestamp   TEXT NOT NULL,
+            action      TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_id   INTEGER,
+            old_values  TEXT,
+            new_values  TEXT
+        )"""
+    )
+
+
+def _migration_002_indexes(db):
+    """Add indexes that demonstrably help common queries."""
+    db.execute("CREATE INDEX IF NOT EXISTS idx_enquiry_items_enquiry_id ON enquiry_items(enquiry_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_enquiries_enquiry_date   ON enquiries(enquiry_date)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_enquiries_partner        ON enquiries(partner_name)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_audit_log_entity         ON audit_log(entity_type, entity_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_audit_log_timestamp      ON audit_log(timestamp)")
+
+
+# Ordered list of (version, name, callable).  Add new migrations here.
+_MIGRATIONS = [
+    (1, "audit_log table",   _migration_001_audit_log),
+    (2, "performance indexes", _migration_002_indexes),
+]
+
+
+# ---------------------------------------------------------------------------
+# Audit logging helpers
+# ---------------------------------------------------------------------------
+
+_SENSITIVE_KEYS = frozenset({"password", "password_hash", "token", "secret", "csrf_token"})
+
+
+def _scrub(d: dict) -> dict:
+    """Remove sensitive keys before writing to audit log."""
+    return {k: v for k, v in d.items() if k.lower() not in _SENSITIVE_KEYS}
+
+
+def log_audit(action: str, entity_type: str, entity_id=None, old_values=None, new_values=None):
+    """Write a row to audit_log. Call inside a request context."""
+    try:
+        db = get_db()
+        uid = session.get("user_id")
+        user_name = None
+        if uid:
+            u = db.execute("SELECT name FROM users WHERE id = ?", (uid,)).fetchone()
+            user_name = u["name"] if u else None
+        db.execute(
+            """INSERT INTO audit_log (user_id, user_name, timestamp, action, entity_type, entity_id, old_values, new_values)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                uid,
+                user_name,
+                datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"),
+                action,
+                entity_type,
+                entity_id,
+                json.dumps(_scrub(old_values)) if old_values else None,
+                json.dumps(_scrub(new_values)) if new_values else None,
+            ),
+        )
+        db.commit()
+    except Exception:  # noqa: BLE001 — audit failure must never break the main operation
+        pass
 
 
 def get_settings():
@@ -271,6 +394,7 @@ def inject_globals():
     return {
         "current_user": get_current_user(),
         "settings": get_settings() if "user_id" in session else DEFAULT_SETTINGS,
+        "csrf_token": _get_csrf_token(),
     }
 
 
@@ -311,6 +435,57 @@ def admin_required(view):
             return redirect(url_for("enquiries"))
         return view(*args, **kwargs)
     return wrapped
+
+
+# ---------------------------------------------------------------------------
+# CSRF protection
+# ---------------------------------------------------------------------------
+
+def _get_csrf_token():
+    """Return (and lazily create) a per-session CSRF token."""
+    if "_csrf_token" not in session:
+        session["_csrf_token"] = secrets.token_hex(32)
+    return session["_csrf_token"]
+
+
+def _validate_csrf():
+    """Abort 403 if the submitted CSRF token doesn't match the session token."""
+    token = session.get("_csrf_token")
+    submitted = request.form.get("csrf_token") or request.headers.get("X-CSRF-Token")
+    if not token or not submitted or not secrets.compare_digest(token, submitted):
+        abort(403)
+
+
+@app.before_request
+def csrf_protect():
+    """Validate CSRF token on all state-changing requests."""
+    if request.method in ("POST", "PUT", "DELETE", "PATCH"):
+        _validate_csrf()
+
+
+# ---------------------------------------------------------------------------
+# Login rate limiting  (simple in-memory, per IP)
+# ---------------------------------------------------------------------------
+
+_login_attempts: dict = defaultdict(list)
+_LOGIN_MAX_ATTEMPTS = 10   # max failed logins
+_LOGIN_WINDOW_SECS = 300   # per 5 minutes
+
+
+def _is_rate_limited(ip: str) -> bool:
+    """Return True if the IP has exceeded the allowed failed login attempts."""
+    now = time.monotonic()
+    attempts = [t for t in _login_attempts[ip] if now - t < _LOGIN_WINDOW_SECS]
+    _login_attempts[ip] = attempts
+    return len(attempts) >= _LOGIN_MAX_ATTEMPTS
+
+
+def _record_failed_login(ip: str) -> None:
+    _login_attempts[ip].append(time.monotonic())
+
+
+def _clear_failed_logins(ip: str) -> None:
+    _login_attempts.pop(ip, None)
 
 
 def now_str():
@@ -425,17 +600,25 @@ def register():
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
+        ip = request.remote_addr or "unknown"
+        if _is_rate_limited(ip):
+            flash("Too many failed login attempts. Please wait a few minutes and try again.", "error")
+            return render_template("login.html")
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
         db = get_db()
         user = db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
         if user is None or not check_password_hash(user["password"], password):
+            _record_failed_login(ip)
+            log_audit("login_failed", "user", None, new_values={"email": email, "ip": ip})
             flash("Incorrect email or password.", "error")
             return render_template("login.html")
         if not user["is_active"]:
             flash("Your access has been disabled. Contact your admin.", "error")
             return render_template("login.html")
+        _clear_failed_logins(ip)
         session["user_id"] = user["id"]
+        log_audit("login", "user", user["id"], new_values={"ip": ip})
         return redirect(url_for("enquiries"))
     return render_template("login.html")
 
@@ -464,6 +647,7 @@ def account_password():
             db = get_db()
             db.execute("UPDATE users SET password = ? WHERE id = ?", (generate_password_hash(new), user["id"]))
             db.commit()
+            log_audit("password_change", "user", user["id"])
             flash("Password updated.", "success")
             return redirect(url_for("enquiries"))
     return render_template("account_password.html")
@@ -749,16 +933,17 @@ def enquiry_invoice_update(eid):
     if enquiry is None:
         flash("Enquiry not found.", "error")
         return redirect(url_for("enquiries"))
+    new_inv_no = request.form.get("tax_invoice_no", "").strip()
+    new_inv_date = request.form.get("tax_invoice_date", "").strip()
+    old_vals = {"tax_invoice_no": enquiry["tax_invoice_no"], "tax_invoice_date": enquiry["tax_invoice_date"]}
     db.execute(
         "UPDATE enquiries SET tax_invoice_no = ?, tax_invoice_date = ?, updated_at = ? WHERE id = ?",
-        (
-            request.form.get("tax_invoice_no", "").strip(),
-            request.form.get("tax_invoice_date", "").strip(),
-            now_str(),
-            eid,
-        ),
+        (new_inv_no, new_inv_date, now_str(), eid),
     )
     db.commit()
+    log_audit("invoice_update", "enquiry", eid,
+              old_values=old_vals,
+              new_values={"tax_invoice_no": new_inv_no, "tax_invoice_date": new_inv_date})
     flash("Tax invoice number updated.", "success")
     return redirect(url_for("enquiry_detail", eid=eid))
 
@@ -776,20 +961,27 @@ def enquiry_edit(eid):
         if error:
             flash(error + " Nothing was saved, please try again.", "error")
             return redirect(url_for("enquiry_edit", eid=eid))
+        old_vals = {
+            "customer_name": enquiry["customer_name"],
+            "company_name": enquiry["company_name"],
+            "phone": enquiry["phone"],
+            "email": enquiry["email"],
+            "delivery_date": enquiry["delivery_date"],
+            "enquiry_date": enquiry["enquiry_date"],
+            "partner_name": enquiry["partner_name"],
+        }
+        new_customer = request.form.get("customer_name", "").strip()
+        new_company  = request.form.get("company_name", "").strip()
+        new_phone    = request.form.get("phone", "").strip()
+        new_email    = request.form.get("email", "").strip()
+        new_delivery = request.form.get("delivery_date", "").strip()
+        new_enq_date = request.form.get("enquiry_date", "").strip() or enquiry["enquiry_date"] or today_ist().isoformat()
+        new_partner  = request.form.get("partner_name", "").strip()
         db.execute(
             """UPDATE enquiries SET customer_name=?, company_name=?, phone=?, email=?,
                delivery_date=?, enquiry_date=?, partner_name=?, updated_at=? WHERE id=?""",
-            (
-                request.form.get("customer_name", "").strip(),
-                request.form.get("company_name", "").strip(),
-                request.form.get("phone", "").strip(),
-                request.form.get("email", "").strip(),
-                request.form.get("delivery_date", "").strip(),
-                request.form.get("enquiry_date", "").strip() or enquiry["enquiry_date"] or today_ist().isoformat(),
-                request.form.get("partner_name", "").strip(),
-                now_str(),
-                eid,
-            ),
+            (new_customer, new_company, new_phone, new_email,
+             new_delivery, new_enq_date, new_partner, now_str(), eid),
         )
         ts = now_str()
         for item in parsed_items:
@@ -812,6 +1004,12 @@ def enquiry_edit(eid):
                      item["rate_unit"], item["quantity"], ts, ts),
                 )
         db.commit()
+        log_audit("enquiry_edit", "enquiry", eid,
+                  old_values=old_vals,
+                  new_values={"customer_name": new_customer, "company_name": new_company,
+                              "phone": new_phone, "email": new_email,
+                              "delivery_date": new_delivery, "enquiry_date": new_enq_date,
+                              "partner_name": new_partner})
         flash("Enquiry updated.", "success")
         return redirect(url_for("enquiry_detail", eid=eid))
     items = db.execute("SELECT * FROM enquiry_items WHERE enquiry_id = ? ORDER BY id", (eid,)).fetchall()
@@ -827,10 +1025,13 @@ def enquiry_delete(eid):
     if enquiry is None:
         flash("Enquiry not found.", "error")
         return redirect(url_for("enquiries"))
+    old_vals = {"customer_name": enquiry["customer_name"], "company_name": enquiry["company_name"],
+                "phone": enquiry["phone"], "partner_name": enquiry["partner_name"]}
     db.execute("DELETE FROM enquiry_items WHERE enquiry_id = ?", (eid,))
     db.execute("DELETE FROM orders WHERE enquiry_id = ?", (eid,))
     db.execute("DELETE FROM enquiries WHERE id = ?", (eid,))
     db.commit()
+    log_audit("enquiry_delete", "enquiry", eid, old_values=old_vals)
     flash(f"Deleted enquiry for {enquiry['customer_name']}.", "success")
     return redirect(url_for("enquiries"))
 
@@ -915,6 +1116,12 @@ def item_order_update(eid, item_id):
         ),
     )
     db.commit()
+    log_audit("order_status_update", "enquiry_item", item_id,
+              old_values={"confirmed": item["confirmed"], "advance_received": item["advance_received"],
+                          "dispatched": item["dispatched"], "balance_received": item["balance_received"]},
+              new_values={"confirmed": confirmed, "advance_received": advance_received,
+                          "dispatched": dispatched, "balance_received": balance_received,
+                          "enquiry_id": eid})
     flash("Product line status updated.", "success")
     return redirect(url_for("enquiry_detail", eid=eid))
 
@@ -1225,14 +1432,19 @@ def settings_page():
         except ValueError:
             flash("Advance must be a number from 0 to 100 and balance days a whole number. Nothing was saved.", "error")
             return redirect(url_for("settings_page"))
+        old_settings = get_settings()
+        new_settings = {}
         for key in DEFAULT_SETTINGS.keys():
             value = request.form.get(key, "").strip()
+            new_settings[key] = value
             db.execute(
                 "INSERT INTO settings (key, value) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, value),
             )
         db.commit()
+        log_audit("settings_update", "settings", None,
+                  old_values=old_settings, new_values=new_settings)
         flash("Settings updated.", "success")
         return redirect(url_for("settings_page"))
     return render_template("settings.html", settings=get_settings())
@@ -1267,6 +1479,8 @@ def partners_add():
         (email, generate_password_hash(password), name, now_str()),
     )
     db.commit()
+    new_uid = db.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()["id"]
+    log_audit("partner_add", "user", new_uid, new_values={"name": name, "email": email})
     flash(f"Account created for {name}. Share the temporary password with them directly, they can change it under Account.", "success")
     return redirect(url_for("partners_page"))
 
@@ -1286,6 +1500,9 @@ def partners_toggle_active(uid):
     new_status = 0 if user["is_active"] else 1
     db.execute("UPDATE users SET is_active = ? WHERE id = ?", (new_status, uid))
     db.commit()
+    log_audit("partner_toggle_active", "user", uid,
+              old_values={"is_active": user["is_active"], "name": user["name"]},
+              new_values={"is_active": new_status})
     flash(f"{user['name']} {'enabled' if new_status else 'disabled'}.", "success")
     return redirect(url_for("partners_page"))
 
@@ -1307,6 +1524,9 @@ def partners_toggle_admin(uid):
     new_status = 0 if user["is_admin"] else 1
     db.execute("UPDATE users SET is_admin = ? WHERE id = ?", (new_status, uid))
     db.commit()
+    log_audit("partner_toggle_admin", "user", uid,
+              old_values={"is_admin": user["is_admin"], "name": user["name"]},
+              new_values={"is_admin": new_status})
     flash(f"{user['name']} {'is now' if new_status else 'is no longer'} an admin.", "success")
     return redirect(url_for("partners_page"))
 

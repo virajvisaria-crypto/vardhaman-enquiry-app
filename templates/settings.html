@@ -9,6 +9,7 @@
 <p class="muted small">Only admin partners can edit this. Changes apply to every quote immediately.</p>
 
 <form method="POST" class="stacked-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <h2>Company details</h2>
   <label>Company name
     <input type="text" name="company_name" value="{{ settings.company_name }}">
