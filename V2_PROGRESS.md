@@ -489,34 +489,55 @@ The following material gaps were identified and fixed after Phase 4 merge:
 | Pillow added to requirements.txt | `requirements.txt` | `Pillow>=10.0.0` now an explicit dependency |
 | Full image validation via Pillow | `app.py` | `_validate_and_strip_image()` replaces magic-byte-only check; uses `img.verify()` + `img.load()` to detect corruption; enforces 25 MP pixel limit; re-saves to strip EXIF. Rejects pathological inputs that pass magic-byte check but fail full decode. |
 | Railway persistent volume for uploads | `app.py` | `FEEDBACK_UPLOAD_DIR` now reads `FEEDBACK_UPLOAD_DIR` env var (default: `feedback_uploads/` in dev). Set to persistent volume path on Railway (e.g. `/data/feedback_uploads`). |
-| Active pipeline excludes confirmed items | `app.py` | Sales page `active_pipeline` query added `AND i.confirmed = 0`; confirmed quantities are now excluded from the pipeline figure. |
-| Reactivation uses only reliable dates | `app.py` | Customer reactivation (priority actions, masters_customers list, customer profile) no longer falls back to `e.enquiry_date` for legacy items. Only `dispatched_date` / `confirmed_date` are used; items without either are excluded from date-based reactivation logic. |
+| Active pipeline excludes confirmed items | `app.py` | Sales page `active_pipeline` query added `AND i.confirmed = 0`; confirmed quantities are now excluded from the pipeline figure. **(superseded by second closeout pass — see below)** |
+| Reactivation uses only reliable dates | `app.py` | Customer reactivation (priority actions, masters_customers list, customer profile) no longer falls back to `e.enquiry_date` for legacy items. Only `dispatched_date` / `confirmed_date` are used; items without either are excluded from date-based reactivation logic. **(extended in second pass with is_legacy guard)** |
 | New Customers metric excludes legacy | `app.py` | Salesperson quarterly `new_customers` count now requires `c.created_at >= v2_live_date` (when set), preventing customers reconciled from historical data from inflating the new-customer metric. |
 | New Customers footnote in UI | `templates/sales.html` | Column header and footnote clarify that "New Customers" excludes historically-reconciled records. |
 | Dashboard turnover caveat | `templates/dashboard.html` | Explicit note that confirmed order value ≠ actual turnover; receivables unavailable until Tally import. |
 | Test suite updated | `test_phase4.py` | `test_invalid_file_rejected` updated to match new error message wording. |
 
-### Test results after closeout fixes
+### Phase 4 second closeout pass (2026-12-06) — business logic checks
+
+| Fix | Detail |
+|-----|--------|
+| **Partial item confirmation — allow quantity increase** | `confirm-order` backend rewritten: items already confirmed can now have `confirmed_qty` increased up to `quantity`; identical resubmit skips silently; reduction attempt returns error "cannot be reduced"; increasing beyond existing dispatches rejected. UI: disabled input replaced with editable input showing current confirmed_qty. |
+| **Active pipeline uses remainder formula** | Pipeline query changed from `AND i.confirmed = 0, SUM(rate * quantity)` to `SUM(rate * (quantity - COALESCE(confirmed_qty, 0)))` without confirmed filter. This correctly includes the unconfirmed remainder of partially confirmed items (e.g. 60 units of a 100-unit item where 40 are confirmed). |
+| **Monthly target excludes legacy** | Dashboard monthly confirmed query gains `AND e.is_legacy = 0`; legacy items with backfilled confirmed_dates no longer inflate the monthly target bar. |
+| **Salesperson quarterly confirmed excludes legacy** | `sp_confirmed` query gains `AND e.is_legacy = 0`; legacy orders backfilled during migration do not appear in quarterly achievement. |
+| **Reactivation queries also exclude legacy** | Priority 7 customer reactivation sub-queries gain `AND e.is_legacy = 0`; customer list and profile `last_order_date` queries also gain `e.is_legacy=0` guard. |
+| **Template null guard** | `detail.html`: `item.confirmed_qty < item.quantity` guarded with `is not none` check. |
+
+### Test results after second closeout pass
 ```
 Phase 1:  30 passed, 0 failed   (python3 test_phase1.py; exit 0)
 Phase 2:  58 passed, 0 failed   (python3 test_phase2.py; exit 0)
 Phase 3:  61 passed, 0 failed   (python3 test_phase3.py; exit 0)
-Phase 4:  42 passed, 0 failed   (python3 test_phase4.py; exit 0)
-Total:   191 passed, 0 failed
+Phase 4:  53 passed, 0 failed   (python3 test_phase4.py; exit 0)  ← 11 new tests
+Total:   202 passed, 0 failed
 ```
 
+New test classes in test_phase4.py:
+- `TestPartialConfirmation` (8 tests): initial partial confirm, confirmed value, pipeline remainder, sequential increase, idempotent resubmit, over-confirm rejection, reduce-below-dispatched rejection, full-confirm zero pipeline.
+- `TestHistoricalDateExclusion` (3 tests): legacy excluded from monthly target, legacy excluded from SP quarterly, non-legacy included correctly.
+
 ### Notes from closeout investigation
-- **Earlier combined-pytest internal error**: The test suites use two different runners — Phase 1 uses a custom `sys.exit()`-based runner; Phases 2–4 use `unittest`. Running them together via `pytest test_phase1.py test_phase2.py` causes pytest to try to collect Phase 1's module-level code (including `shutil.copy2` and `os.environ["DB_PATH"]` assignments) before the test framework is set up, triggering `ModuleNotFoundError` or `OperationalError`. Each suite must be run individually with `python3 test_phaseN.py`.
-- **Historical database**: `vardhaman-backup.db` contains 1 enquiry and 0 orders (pre-V2 schema; no enquiry_items, confirmed values or invoice references). No meaningful before/after dataset is available for comparison.
-- **Partial confirmations**: Supported — `confirm-order` skips already-confirmed items idempotently, allowing unconfirmed items in the same enquiry to be confirmed in a later session. Multiple dispatches per confirmed item are supported via the `dispatches` table (cumulative total validated against `confirmed_qty`).
-- **Order list**: Has sort (4 columns) and show/hide completed filter. No pagination. Order list volume is bounded by confirmed items (typically smaller than enquiry list); pagination is deferred unless volume becomes a concern.
-- **Backup and attachments**: The database backup (`/settings/backup`) downloads the SQLite file. Feedback attachments live in `FEEDBACK_UPLOAD_DIR`; these are **not** included in the database backup. On Railway, the persistent volume should be backed up separately via Railway's volume snapshot feature.
+- **Earlier combined-pytest internal error**: Phase 1 uses a custom `sys.exit()`-based runner; Phases 2–4 use `unittest`. Running all via `pytest` causes collection-time failures. Each suite must be run individually with `python3 test_phaseN.py`.
+- **Historical database**: `vardhaman-backup.db` contains 1 enquiry, 0 orders (pre-V2 schema). No meaningful before/after comparison possible.
+- **Multiple dispatches**: Supported — each dispatch is a new row in `dispatches`; cumulative total validated against `confirmed_qty` before insertion.
+- **Order list**: Sort (4 cols) + show/hide completed filter; no pagination (deferred — volume bounded by confirmed items).
+- **Backup and attachments**: DB backup does not include the feedback attachment filesystem. Railway persistent volume must be snapshot separately.
+
+### Pre-deployment requirement
+**Migration testing against a genuine recent production database copy is mandatory before any deployment.** The development DB (`vardhaman-backup.db`) has only 1 enquiry with no items; it cannot validate that migrations 003–021 run cleanly against real production data, that historical product mappings generate correctly from real enquiry_items, or that customer deduplication suggestions are sensible. Steps required pre-deploy:
+1. Obtain a fresh copy of the production database.
+2. Run all migrations against that copy in a staging environment.
+3. Verify: enquiry counts match before/after; confirmed item count matches; invoice backfill count matches legacy records; product mapping suggestion quality is acceptable.
+4. Only then promote to production.
 
 ### Unresolved issues / notes for Phase 5
 - Salesperson quarterly targets can be set via direct DB insert; no admin UI for editing targets yet.
 - Feedback attachments are not included in the database backup; must be backed up via Railway volume snapshots.
-- The `enquiry_reviews` table referenced by Priority 6 (legacy enquiries) may need a review UI
-  to be useful in practice.
+- The `enquiry_reviews` table referenced by Priority 6 (legacy enquiries) may need a review UI to be useful in practice.
 - Commission calculations still deferred to Phase 5.
 - Orders list has no pagination (deferred; volume is bounded by confirmed items).
 

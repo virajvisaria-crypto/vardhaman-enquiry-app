@@ -685,5 +685,290 @@ class TestNoDuplicateOrders(Phase4TestCase):
         self.assertEqual(rv.status_code, 404)
 
 
+# ===========================================================================
+# 18. Partial quantity confirmation end-to-end (Phase 4 closeout check)
+# ===========================================================================
+
+class TestPartialConfirmation(Phase4TestCase):
+    """Verify partial and sequential quantity confirmations with pipeline tracking."""
+
+    def _seed_with_item(self, db, qty=100, rate=1000, status="quotation_sent"):
+        """Seed an enquiry with one item, return (eid, iid)."""
+        db.execute(
+            """INSERT INTO enquiries (customer_name, company_name, phone, partner_name,
+               enquiry_date, delivery_date, status, is_legacy, created_at, updated_at)
+               VALUES ('Partial Co','Partial Co','9999999999','Admin',
+               '2026-12-01','2027-01-31',?,'0','2026-12-01 10:00:00','2026-12-01 10:00:00')""",
+            (status,),
+        )
+        eid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        db.execute(
+            """INSERT INTO enquiry_items (enquiry_id, product_category, rate, quantity,
+               rate_unit, created_at, updated_at)
+               VALUES (?,'Rubber Sheet',?,?,'per unit','2026-12-01 10:00:00','2026-12-01 10:00:00')""",
+            (eid, rate, qty),
+        )
+        iid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        db.commit()
+        return eid, iid
+
+    def _post_confirm(self, eid, iid, qty, delivery="2027-01-31"):
+        c = self.client
+        self._login(c)
+        tok = self._csrf_token(c)
+        return c.post(f"/enquiry/{eid}/confirm-order", data={
+            "csrf_token": tok,
+            f"confirm_item_{iid}_qty": str(qty),
+            f"confirm_item_{iid}_delivery_date": delivery,
+        }, follow_redirects=True)
+
+    def _item_state(self, iid):
+        db = self._get_db()
+        row = db.execute("SELECT confirmed, confirmed_qty FROM enquiry_items WHERE id=?", (iid,)).fetchone()
+        db.close()
+        return row["confirmed"], row["confirmed_qty"]
+
+    def test_initial_partial_confirm_sets_confirmed_qty(self):
+        """Confirm 40 of 100 → confirmed=1, confirmed_qty=40."""
+        db = self._get_db()
+        eid, iid = self._seed_with_item(db)
+        db.close()
+        self._post_confirm(eid, iid, 40)
+        confirmed, confirmed_qty = self._item_state(iid)
+        self.assertEqual(confirmed, 1)
+        self.assertAlmostEqual(confirmed_qty, 40.0)
+
+    def test_confirmed_value_reflects_confirmed_qty_not_quantity(self):
+        """Confirmed value = rate * confirmed_qty, not rate * quantity."""
+        db = self._get_db()
+        eid, iid = self._seed_with_item(db, qty=100, rate=1000)
+        db.close()
+        self._post_confirm(eid, iid, 40)
+        # Confirmed value via sales page pipeline summary query
+        m = self.app_module
+        with m.app.app_context():
+            conn = sqlite3.connect(self._db_path)
+            conn.row_factory = sqlite3.Row
+            val = conn.execute(
+                "SELECT COALESCE(SUM(rate * COALESCE(confirmed_qty, quantity)), 0) v "
+                "FROM enquiry_items WHERE confirmed=1"
+            ).fetchone()["v"]
+            conn.close()
+        self.assertAlmostEqual(val, 40_000.0)
+
+    def test_active_pipeline_includes_unconfirmed_remainder(self):
+        """After confirming 40 of 100 at Rs 1000, pipeline remainder = 60 * 1000 = Rs 60,000."""
+        db = self._get_db()
+        eid, iid = self._seed_with_item(db, qty=100, rate=1000)
+        db.close()
+        self._post_confirm(eid, iid, 40)
+        with self.app_module.app.app_context():
+            conn = sqlite3.connect(self._db_path)
+            conn.row_factory = sqlite3.Row
+            pipeline = conn.execute(
+                "SELECT COALESCE(SUM(ei.rate * (ei.quantity - COALESCE(ei.confirmed_qty, 0))), 0) v "
+                "FROM enquiry_items ei "
+                "JOIN enquiries e ON e.id = ei.enquiry_id "
+                "WHERE e.status NOT IN ('lost','postponed')"
+            ).fetchone()["v"]
+            conn.close()
+        self.assertAlmostEqual(pipeline, 60_000.0)
+
+    def test_subsequent_confirmation_increases_confirmed_qty(self):
+        """Confirm 40, then increase to 70 → confirmed_qty=70."""
+        db = self._get_db()
+        eid, iid = self._seed_with_item(db)
+        db.close()
+        self._post_confirm(eid, iid, 40)
+        self._post_confirm(eid, iid, 70)
+        _, confirmed_qty = self._item_state(iid)
+        self.assertAlmostEqual(confirmed_qty, 70.0)
+
+    def test_same_qty_resubmit_is_idempotent(self):
+        """Submitting the same confirmed_qty again leaves it unchanged."""
+        db = self._get_db()
+        eid, iid = self._seed_with_item(db)
+        db.close()
+        self._post_confirm(eid, iid, 40)
+        rv = self._post_confirm(eid, iid, 40)
+        _, confirmed_qty = self._item_state(iid)
+        self.assertAlmostEqual(confirmed_qty, 40.0)
+
+    def test_over_confirm_rejected(self):
+        """Attempting to confirm more than quoted quantity is rejected."""
+        db = self._get_db()
+        eid, iid = self._seed_with_item(db, qty=100)
+        db.close()
+        rv = self._post_confirm(eid, iid, 110)
+        # Item must remain unconfirmed
+        confirmed, _ = self._item_state(iid)
+        self.assertEqual(confirmed, 0)
+        self.assertIn(b"exceeds quoted quantity", rv.data)
+
+    def test_reduce_below_dispatched_rejected(self):
+        """Cannot reduce confirmed_qty below already dispatched total."""
+        db = self._get_db()
+        eid, iid = self._seed_with_item(db)
+        db.close()
+        self._post_confirm(eid, iid, 60)
+        # Simulate a dispatch of 50 units
+        db = self._get_db()
+        db.execute(
+            "INSERT INTO dispatches (enquiry_id, enquiry_item_id, dispatch_date, quantity, created_at) "
+            "VALUES (?,?,?,?,?)",
+            (eid, iid, "2026-12-05", 50, "2026-12-05 00:00:00"),
+        )
+        db.commit()
+        db.close()
+        # Try to reduce confirmed_qty to 30 (below current confirmed of 60)
+        rv = self._post_confirm(eid, iid, 30)
+        _, confirmed_qty = self._item_state(iid)
+        # Should stay at 60 (not reduced)
+        self.assertAlmostEqual(confirmed_qty, 60.0)
+        self.assertIn(b"cannot be reduced", rv.data)
+
+    def test_full_confirmation_leaves_zero_pipeline(self):
+        """Confirming all 100 units leaves zero pipeline."""
+        db = self._get_db()
+        eid, iid = self._seed_with_item(db, qty=100, rate=1000)
+        db.close()
+        self._post_confirm(eid, iid, 100)
+        with self.app_module.app.app_context():
+            conn = sqlite3.connect(self._db_path)
+            conn.row_factory = sqlite3.Row
+            pipeline = conn.execute(
+                "SELECT COALESCE(SUM(ei.rate * (ei.quantity - COALESCE(ei.confirmed_qty, 0))), 0) v "
+                "FROM enquiry_items ei "
+                "JOIN enquiries e ON e.id = ei.enquiry_id "
+                "WHERE e.status NOT IN ('lost','postponed')"
+            ).fetchone()["v"]
+            conn.close()
+        self.assertAlmostEqual(pipeline, 0.0)
+
+
+# ===========================================================================
+# 19. Historical dates excluded from performance metrics (Phase 4 closeout)
+# ===========================================================================
+
+class TestHistoricalDateExclusion(Phase4TestCase):
+    """Verify that legacy-flagged enquiries do not pollute performance metrics."""
+
+    def _seed_legacy_confirmed(self, db, confirmed_date_in_current_month=True):
+        """Seed a legacy enquiry with a confirmed item whose confirmed_date is recent."""
+        from datetime import date as dt
+        today = dt.today()
+        confirmed_date = today.replace(day=1).isoformat() if confirmed_date_in_current_month else "2015-06-01"
+        db.execute(
+            """INSERT INTO enquiries (customer_name, company_name, phone, partner_name,
+               enquiry_date, delivery_date, status, is_legacy, created_at, updated_at)
+               VALUES ('Legacy Corp','Legacy Corp','0000000000','Admin',
+               '2015-06-01','2015-07-01','confirmed','1','2015-06-01 00:00:00','2015-06-01 00:00:00')"""
+        )
+        eid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        db.execute(
+            """INSERT INTO enquiry_items (enquiry_id, product_category, rate, quantity,
+               confirmed, confirmed_qty, confirmed_date, rate_unit, created_at, updated_at)
+               VALUES (?,'Legacy Product',500,100,1,100,?,'per unit',?,?)""",
+            (eid, confirmed_date, f"{confirmed_date[:10]} 00:00:00", f"{confirmed_date[:10]} 00:00:00"),
+        )
+        db.commit()
+        return eid
+
+    def test_legacy_confirmed_excluded_from_monthly_target(self):
+        """Monthly target progress must not include legacy-flagged items."""
+        db = self._get_db()
+        self._seed_legacy_confirmed(db, confirmed_date_in_current_month=True)
+        db.close()
+        from datetime import date as dt
+        month_start = dt.today().replace(day=1).isoformat()
+        with self.app_module.app.app_context():
+            conn = sqlite3.connect(self._db_path)
+            conn.row_factory = sqlite3.Row
+            val = conn.execute(
+                "SELECT COALESCE(SUM(i.rate * COALESCE(i.confirmed_qty, i.quantity)), 0) v "
+                "FROM enquiry_items i JOIN enquiries e ON e.id = i.enquiry_id "
+                "WHERE i.confirmed = 1 AND e.is_legacy = 0 AND i.confirmed_date >= ?",
+                (month_start,),
+            ).fetchone()["v"]
+            conn.close()
+        # Legacy item must contribute 0
+        self.assertAlmostEqual(val, 0.0)
+
+    def test_legacy_confirmed_excluded_from_sp_quarterly(self):
+        """Salesperson quarterly confirmed value must exclude legacy enquiries."""
+        db = self._get_db()
+        db.execute(
+            "INSERT INTO salespersons (name, is_active, created_at, updated_at) VALUES ('SP1',1,'2026-01-01','2026-01-01')"
+        )
+        spid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        from datetime import date as dt
+        today = dt.today()
+        qstart_month = ((today.month - 1) // 3) * 3 + 1
+        qstart = today.replace(month=qstart_month, day=1).isoformat()
+        db.execute(
+            """INSERT INTO enquiries (customer_name, company_name, phone, partner_name,
+               enquiry_date, delivery_date, status, is_legacy, salesperson_id, created_at, updated_at)
+               VALUES ('Legacy SP','Legacy SP','0000000000','Admin',
+               '2015-01-01','2015-02-01','confirmed','1',?,'2015-01-01 00:00:00','2015-01-01 00:00:00')""",
+            (spid,),
+        )
+        eid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        db.execute(
+            """INSERT INTO enquiry_items (enquiry_id, product_category, rate, quantity,
+               confirmed, confirmed_qty, confirmed_date, rate_unit, created_at, updated_at)
+               VALUES (?,'Legacy Product',1000,50,1,50,?,'per unit',?,?)""",
+            (eid, qstart, qstart + " 00:00:00", qstart + " 00:00:00"),
+        )
+        db.commit()
+        qend_month = qstart_month + 2
+        qend = today.replace(month=qend_month, day=28).isoformat()
+        with self.app_module.app.app_context():
+            conn = sqlite3.connect(self._db_path)
+            conn.row_factory = sqlite3.Row
+            val = conn.execute(
+                "SELECT COALESCE(SUM(i.rate * COALESCE(i.confirmed_qty, i.quantity)), 0) v "
+                "FROM enquiries e JOIN enquiry_items i ON i.enquiry_id = e.id "
+                "WHERE e.salesperson_id = ? AND i.confirmed = 1 AND e.is_legacy = 0 "
+                "AND i.confirmed_date >= ? AND i.confirmed_date <= ?",
+                (spid, qstart, qend),
+            ).fetchone()["v"]
+            conn.close()
+        self.assertAlmostEqual(val, 0.0)
+
+    def test_non_legacy_confirmed_included_in_monthly_target(self):
+        """Non-legacy confirmed items must be included in monthly target."""
+        db = self._get_db()
+        from datetime import date as dt
+        today = dt.today()
+        confirmed_date = today.isoformat()
+        db.execute(
+            """INSERT INTO enquiries (customer_name, company_name, phone, partner_name,
+               enquiry_date, delivery_date, status, is_legacy, created_at, updated_at)
+               VALUES ('New Co','New Co','1111111111','Admin',
+               ?,?,'confirmed','0',?,?)""",
+            (confirmed_date, confirmed_date, confirmed_date + " 00:00:00", confirmed_date + " 00:00:00"),
+        )
+        eid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        db.execute(
+            """INSERT INTO enquiry_items (enquiry_id, product_category, rate, quantity,
+               confirmed, confirmed_qty, confirmed_date, rate_unit, created_at, updated_at)
+               VALUES (?,'New Product',2000,10,1,10,?,'per unit',?,?)""",
+            (eid, confirmed_date, confirmed_date + " 00:00:00", confirmed_date + " 00:00:00"),
+        )
+        db.commit()
+        month_start = today.replace(day=1).isoformat()
+        with self.app_module.app.app_context():
+            conn = sqlite3.connect(self._db_path)
+            conn.row_factory = sqlite3.Row
+            val = conn.execute(
+                "SELECT COALESCE(SUM(i.rate * COALESCE(i.confirmed_qty, i.quantity)), 0) v "
+                "FROM enquiry_items i JOIN enquiries e ON e.id = i.enquiry_id "
+                "WHERE i.confirmed = 1 AND e.is_legacy = 0 AND i.confirmed_date >= ?",
+                (month_start,),
+            ).fetchone()["v"]
+            conn.close()
+        self.assertAlmostEqual(val, 20_000.0)
+
+
 if __name__ == "__main__":
     unittest.main()

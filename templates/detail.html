@@ -153,16 +153,21 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <label>Payment terms: <input type="text" name="payment_terms" value="{{ enquiry.payment_terms or '' }}" style="width:200px"></label>
       <table style="margin-top:0.5rem;font-size:0.9em">
-        <thead><tr><th>Product</th><th>Quoted Qty</th><th>Confirm Qty</th><th>Delivery Date</th></tr></thead>
+        <thead><tr><th>Product</th><th>Quoted</th><th>Total Confirm Qty</th><th>Delivery Date</th></tr></thead>
         <tbody>
           {% for entry in items %}
           {% set item = entry.item %}
           <tr>
-            <td>{{ item.product_category or 'Product' }}</td>
+            <td>{{ item.product_category or 'Product' }}
+              {% if item.confirmed %}<br><small class="muted">Currently confirmed: {{ item.confirmed_qty }}</small>{% endif %}
+            </td>
             <td>{{ item.quantity }}</td>
             <td><input type="number" name="confirm_item_{{ item.id }}_qty" min="0" max="{{ item.quantity }}" step="any"
-                        value="{{ '0' if item.confirmed else item.quantity }}"
-                        {{ 'disabled' if item.confirmed }}></td>
+                        value="{{ item.confirmed_qty if item.confirmed else item.quantity }}">
+              {% if item.confirmed and item.confirmed_qty is not none and item.confirmed_qty < item.quantity %}
+              <small class="muted">Can increase up to {{ item.quantity }}</small>
+              {% endif %}
+            </td>
             <td><input type="date" name="confirm_item_{{ item.id }}_delivery_date"
                         value="{{ item.item_delivery_date or enquiry.delivery_date or '' }}"></td>
           </tr>

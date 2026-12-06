@@ -3730,20 +3730,38 @@ def enquiry_confirm_order(eid):
     try:
         for item in items:
             qty_key = f"confirm_item_{item['id']}_qty"
-            qty_raw = request.form.get(qty_key, "0").strip()
+            qty_raw = request.form.get(qty_key, "").strip()
             try:
                 qty = float(qty_raw) if qty_raw else 0.0
             except ValueError:
                 qty = 0.0
             if qty <= 0:
                 continue
-            if item["confirmed"]:
-                # Already confirmed - skip idempotently
-                skipped_any = True
-                continue
-            if qty > _to_float(item["quantity"], 1.0):
-                flash(f"Confirmed quantity for item {item['id']} exceeds quoted quantity. Nothing saved.", "error")
+            quoted_qty = _to_float(item["quantity"], 1.0)
+            current_confirmed = _to_float(item["confirmed_qty"], 0.0) if item["confirmed"] else 0.0
+            if qty > quoted_qty:
+                flash(f"Confirmed quantity ({qty}) for '{item['product_category'] or 'item'}' "
+                      f"exceeds quoted quantity ({quoted_qty}). Nothing saved.", "error")
                 return redirect(url_for("enquiry_detail", eid=eid))
+            if item["confirmed"]:
+                if qty == current_confirmed:
+                    # Identical resubmit — idempotent, skip silently
+                    skipped_any = True
+                    continue
+                if qty < current_confirmed:
+                    flash(f"Confirmed quantity for '{item['product_category'] or 'item'}' "
+                          f"cannot be reduced (currently {current_confirmed}). "
+                          f"Contact an admin to adjust dispatches first.", "error")
+                    return redirect(url_for("enquiry_detail", eid=eid))
+                # Increasing confirmed_qty — validate against existing dispatches
+                total_dispatched = db.execute(
+                    "SELECT COALESCE(SUM(quantity), 0) v FROM dispatches WHERE enquiry_item_id = ?",
+                    (item["id"],),
+                ).fetchone()["v"] or 0.0
+                if qty < total_dispatched:
+                    flash(f"Cannot set confirmed quantity to {qty}: {total_dispatched} units "
+                          f"already dispatched for '{item['product_category'] or 'item'}'.", "error")
+                    return redirect(url_for("enquiry_detail", eid=eid))
             delivery_key = f"confirm_item_{item['id']}_delivery_date"
             item_delivery = request.form.get(delivery_key, "").strip() or None
             db.execute(
@@ -4552,11 +4570,13 @@ def _get_priority_actions(db, settings):
                  SELECT e.customer_id FROM enquiries e
                  JOIN enquiry_items i ON i.enquiry_id = e.id
                  WHERE i.confirmed = 1 AND e.customer_id IS NOT NULL
+                   AND e.is_legacy = 0
              )
              AND c.id NOT IN (
                  SELECT e.customer_id FROM enquiries e
                  JOIN enquiry_items i ON i.enquiry_id = e.id
                  WHERE i.confirmed = 1 AND e.customer_id IS NOT NULL
+                   AND e.is_legacy = 0
                    AND COALESCE(i.dispatched_date, i.confirmed_date) > ?
                    AND (i.dispatched_date IS NOT NULL OR i.confirmed_date IS NOT NULL)
              )""",
@@ -4601,7 +4621,7 @@ def dashboard():
         """SELECT COALESCE(SUM(i.rate * COALESCE(i.confirmed_qty, i.quantity)), 0) v
            FROM enquiry_items i
            JOIN enquiries e ON e.id = i.enquiry_id
-           WHERE i.confirmed = 1 AND i.confirmed_date >= ?""",
+           WHERE i.confirmed = 1 AND e.is_legacy = 0 AND i.confirmed_date >= ?""",
         (month_start,),
     ).fetchone()["v"] or 0
     target_pct = round(100 * month_confirmed / monthly_target, 1) if monthly_target > 0 else 0
@@ -4690,11 +4710,14 @@ def sales_page():
         base_params,
     ).fetchone()["v"] or 0
 
-    # Active pipeline: unconfirmed items in open enquiries (confirmed items are not pipeline).
+    # Active pipeline: sum of unconfirmed portions across all open enquiry items.
+    # For partially confirmed items (confirmed_qty < quantity) the remainder stays in pipeline.
+    # Formula: rate * (quantity - COALESCE(confirmed_qty, 0)) for all non-lost/postponed items.
     active_pipeline = db.execute(
-        f"""SELECT COALESCE(SUM(i.rate * i.quantity), 0) v FROM enquiries e
+        f"""SELECT COALESCE(SUM(i.rate * (i.quantity - COALESCE(i.confirmed_qty, 0))), 0) v
+            FROM enquiries e
             JOIN enquiry_items i ON i.enquiry_id = e.id {where}
-            AND e.status NOT IN ('lost','postponed') AND i.confirmed = 0""",
+            AND e.status NOT IN ('lost','postponed')""",
         base_params,
     ).fetchone()["v"] or 0
 
@@ -4831,7 +4854,7 @@ def sales_page():
         sp_confirmed = db.execute(
             """SELECT COALESCE(SUM(i.rate * COALESCE(i.confirmed_qty, i.quantity)), 0) v
                FROM enquiries e JOIN enquiry_items i ON i.enquiry_id = e.id
-               WHERE e.salesperson_id = ? AND i.confirmed = 1
+               WHERE e.salesperson_id = ? AND i.confirmed = 1 AND e.is_legacy = 0
                  AND i.confirmed_date >= ? AND i.confirmed_date <= ?""",
             (sp["id"], quarter_start.isoformat(), quarter_end.isoformat()),
         ).fetchone()["v"] or 0
@@ -4999,7 +5022,7 @@ def masters_customers():
         SELECT c.*, i.name as industry_name,
                COUNT(DISTINCT e.id) as enquiry_count,
                COUNT(DISTINCT CASE WHEN ei.confirmed=1 THEN ei.id END) as confirmed_item_count,
-               MAX(CASE WHEN ei.confirmed=1 AND (ei.dispatched_date IS NOT NULL OR ei.confirmed_date IS NOT NULL) THEN COALESCE(ei.dispatched_date, ei.confirmed_date) END) as last_order_date
+               MAX(CASE WHEN ei.confirmed=1 AND e.is_legacy=0 AND (ei.dispatched_date IS NOT NULL OR ei.confirmed_date IS NOT NULL) THEN COALESCE(ei.dispatched_date, ei.confirmed_date) END) as last_order_date
         FROM customers c
         LEFT JOIN industries i ON i.id = c.industry_id
         LEFT JOIN enquiries e ON e.customer_id = c.id
@@ -5097,7 +5120,8 @@ def masters_customer_profile(cid):
         last_order = db.execute(
             f"SELECT MAX(COALESCE(ei.dispatched_date, ei.confirmed_date)) d "
             f"FROM enquiry_items ei JOIN enquiries e ON e.id=ei.enquiry_id "
-            f"WHERE ei.confirmed=1 AND (ei.dispatched_date IS NOT NULL OR ei.confirmed_date IS NOT NULL) "
+            f"WHERE ei.confirmed=1 AND e.is_legacy=0 "
+            f"AND (ei.dispatched_date IS NOT NULL OR ei.confirmed_date IS NOT NULL) "
             f"AND ei.enquiry_id IN ({placeholders})",
             enquiry_ids,
         ).fetchone()["d"]
