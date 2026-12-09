@@ -12,6 +12,7 @@ import difflib
 import string
 import uuid
 import math
+import hashlib
 from collections import defaultdict
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
@@ -870,6 +871,140 @@ def _migration_021_feedback(db):
     db.commit()
 
 
+def _migration_022_tally_import_batches(db):
+    """Import batch metadata and source tracking for Tally finance imports."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS tally_import_batches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            report_type TEXT NOT NULL CHECK(report_type IN ('sales_register','bills_receivable')),
+            source_filename TEXT NOT NULL,
+            stored_filename TEXT NOT NULL,
+            file_checksum TEXT NOT NULL,
+            report_period_start TEXT,
+            report_period_end TEXT,
+            snapshot_date TEXT,
+            financial_year TEXT,
+            source_total_paise INTEGER,
+            calc_total_paise INTEGER,
+            row_count INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+            validation_warnings TEXT,
+            submitted_by INTEGER REFERENCES users(id),
+            approved_by INTEGER REFERENCES users(id),
+            submitted_at TEXT NOT NULL,
+            approved_at TEXT,
+            rejection_reason TEXT
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS idx_tib_status ON tally_import_batches(status)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_tib_report_type ON tally_import_batches(report_type)")
+    db.commit()
+
+
+def _migration_023_tally_sales_vouchers(db):
+    """Sales voucher rows imported from Tally Sales Register."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS tally_sales_vouchers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            batch_id INTEGER NOT NULL REFERENCES tally_import_batches(id),
+            voucher_date TEXT NOT NULL,
+            customer_name_raw TEXT NOT NULL,
+            voucher_type TEXT NOT NULL,
+            voucher_no TEXT NOT NULL,
+            debit_paise INTEGER NOT NULL DEFAULT 0,
+            credit_paise INTEGER NOT NULL DEFAULT 0,
+            financial_year TEXT NOT NULL,
+            identity_hash TEXT NOT NULL,
+            customer_id INTEGER REFERENCES customers(id),
+            match_confidence TEXT,
+            is_duplicate INTEGER NOT NULL DEFAULT 0,
+            duplicate_of_id INTEGER REFERENCES tally_sales_vouchers(id),
+            created_at TEXT NOT NULL
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS idx_tsv_batch ON tally_sales_vouchers(batch_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_tsv_identity ON tally_sales_vouchers(identity_hash)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_tsv_customer ON tally_sales_vouchers(customer_id)")
+    db.commit()
+
+
+def _migration_024_tally_receivables(db):
+    """Receivable snapshots from Tally Bills Receivable reports."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS tally_receivable_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            batch_id INTEGER NOT NULL REFERENCES tally_import_batches(id),
+            snapshot_date TEXT NOT NULL,
+            report_period_start TEXT,
+            report_period_end TEXT,
+            source_total_paise INTEGER,
+            calc_total_paise INTEGER,
+            is_current INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS tally_receivable_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_id INTEGER NOT NULL REFERENCES tally_receivable_snapshots(id),
+            invoice_date TEXT NOT NULL,
+            ref_no TEXT NOT NULL,
+            customer_name_raw TEXT NOT NULL,
+            pending_paise INTEGER NOT NULL DEFAULT 0,
+            due_date TEXT,
+            overdue_days INTEGER,
+            financial_year TEXT NOT NULL,
+            customer_id INTEGER REFERENCES customers(id),
+            match_confidence TEXT,
+            invoice_id INTEGER REFERENCES invoices(id),
+            invoice_match_confidence TEXT,
+            created_at TEXT NOT NULL
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS idx_trs_batch ON tally_receivable_snapshots(batch_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_tri_snapshot ON tally_receivable_items(snapshot_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_tri_customer ON tally_receivable_items(customer_id)")
+    db.commit()
+
+
+def _migration_025_tally_customer_matches(db):
+    """Customer match suggestions for Tally names."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS tally_customer_match_suggestions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tally_name_raw TEXT NOT NULL,
+            tally_name_normalized TEXT NOT NULL,
+            suggested_customer_id INTEGER REFERENCES customers(id),
+            confidence TEXT NOT NULL CHECK(confidence IN ('exact','alias','fuzzy','none')),
+            similarity_score REAL,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+            reviewed_by INTEGER REFERENCES users(id),
+            reviewed_at TEXT,
+            created_at TEXT NOT NULL
+        )
+    """)
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tcms_norm ON tally_customer_match_suggestions(tally_name_normalized)"
+    )
+    db.commit()
+
+
+def _migration_026_tally_import_audit(db):
+    """Audit trail for finance import approvals and changes."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS tally_import_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            batch_id INTEGER NOT NULL REFERENCES tally_import_batches(id),
+            action TEXT NOT NULL,
+            actor_id INTEGER REFERENCES users(id),
+            details TEXT,
+            created_at TEXT NOT NULL
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS idx_tia_batch ON tally_import_audit(batch_id)")
+    db.commit()
+
+
 # Ordered list of (version, name, callable).  Add new migrations here.
 _MIGRATIONS = [
     (1, "audit_log table",   _migration_001_audit_log),
@@ -895,6 +1030,12 @@ _MIGRATIONS = [
     (19, "dashboard settings", _migration_019_dashboard_settings),
     (20, "salesperson quarterly targets", _migration_020_salesperson_quarterly_targets),
     (21, "feedback tables", _migration_021_feedback),
+    # Phase 5A
+    (22, "tally import batches", _migration_022_tally_import_batches),
+    (23, "tally sales vouchers", _migration_023_tally_sales_vouchers),
+    (24, "tally receivables", _migration_024_tally_receivables),
+    (25, "tally customer matches", _migration_025_tally_customer_matches),
+    (26, "tally import audit", _migration_026_tally_import_audit),
 ]
 
 
@@ -5422,6 +5563,930 @@ def settings_page():
         flash("Settings updated.", "success")
         return redirect(url_for("settings_page"))
     return render_template("settings.html", settings=get_settings())
+
+
+# ---------------------------------------------------------------------------
+# Phase 5A: Finance — Secure Import Framework
+# ---------------------------------------------------------------------------
+
+# On Railway, set FINANCE_UPLOAD_DIR to the mounted persistent volume path.
+FINANCE_UPLOAD_DIR = os.environ.get(
+    "FINANCE_UPLOAD_DIR",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "finance_uploads"),
+)
+FINANCE_MAX_FILE_SIZE = 10 * 1024 * 1024   # 10 MB per file
+FINANCE_MAX_FILES_PER_UPLOAD = 12           # up to 12 monthly files at once
+
+_OOXML_MAGIC = b"PK\x03\x04"               # ZIP/OOXML magic bytes
+_EXCEL_DATE_EPOCH = date(1899, 12, 31)      # serial 1 == 1900-01-01
+
+
+def _excel_serial_to_date(val):
+    """Convert an Excel serial date to a Python date.
+
+    Handles: Python date/datetime (passthrough), numeric serial, common string formats.
+    Returns None if conversion fails.
+    """
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    try:
+        serial = float(val)
+        if serial < 1:
+            return None
+        s = int(serial)
+        if s >= 60:
+            s -= 1          # skip Excel's phantom 1900-02-29
+        return _EXCEL_DATE_EPOCH + timedelta(days=s)
+    except (TypeError, ValueError):
+        pass
+    if isinstance(val, str):
+        for fmt in ("%d-%b-%y", "%d-%b-%Y", "%d-%m-%Y", "%Y-%m-%d", "%d/%m/%Y"):
+            try:
+                return datetime.strptime(val.strip(), fmt).date()
+            except ValueError:
+                continue
+    return None
+
+
+def _amount_to_paise(val):
+    """Convert a numeric or string currency amount to integer paise (×100, rounded).
+
+    Returns 0 for None / blank / non-numeric.
+    """
+    if val is None:
+        return 0
+    if isinstance(val, (int, float)):
+        return round(val * 100)
+    if isinstance(val, str):
+        v = val.strip().replace(",", "")
+        if not v:
+            return 0
+        try:
+            return round(float(v) * 100)
+        except ValueError:
+            return 0
+    return 0
+
+
+def _sales_financial_year(d):
+    """Return the Indian FY string for a date, e.g. '2026-27'."""
+    if d.month >= 4:
+        return f"{d.year}-{str(d.year + 1)[2:]}"
+    return f"{d.year - 1}-{str(d.year)[2:]}"
+
+
+def _identity_hash_sales(financial_year, voucher_type, voucher_no, customer_name_raw, date_str):
+    """SHA-256 deduplication key for a sales voucher."""
+    norm_customer = _normalize_name(customer_name_raw)
+    key = "|".join([
+        financial_year,
+        (voucher_type or "").upper().strip(),
+        (voucher_no or "").strip(),
+        norm_customer,
+        date_str,
+    ])
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def _file_checksum(raw_bytes):
+    """SHA-256 hex digest of raw file bytes."""
+    return hashlib.sha256(raw_bytes).hexdigest()
+
+
+def _detect_tally_report_type(raw_bytes):
+    """Detect report type from file contents.
+
+    Checks OOXML magic bytes, then reads row 7 to identify the report title.
+    Returns 'sales_register', 'bills_receivable', or None.
+    """
+    if raw_bytes[:4] != _OOXML_MAGIC:
+        return None
+    try:
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        ws = wb.active
+        rows = list(ws.iter_rows(min_row=7, max_row=7, values_only=True))
+        wb.close()
+        if not rows:
+            return None
+        for cell_val in rows[0]:
+            if cell_val:
+                sv = str(cell_val).strip().lower()
+                if "sales register" in sv or "sales voucher" in sv:
+                    return "sales_register"
+                if "bills receivable" in sv or "bill receivable" in sv:
+                    return "bills_receivable"
+        return None
+    except Exception:
+        return None
+
+
+def _parse_sales_register(raw_bytes):
+    """Parse a Tally Sales Register OOXML workbook.
+
+    Returns a dict:
+      report_period_start, report_period_end  — ISO date strings or None
+      financial_year                           — e.g. '2026-27' or None
+      vouchers                                 — list of row dicts
+      source_total_paise                       — footer total from file
+      calc_total_paise                         — sum of parsed credit amounts
+      warnings                                 — list of warning strings
+    """
+    import openpyxl
+    result = {
+        "report_period_start": None,
+        "report_period_end": None,
+        "financial_year": None,
+        "vouchers": [],
+        "source_total_paise": 0,
+        "calc_total_paise": 0,
+        "warnings": [],
+    }
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        ws = wb.active
+
+        # Row 8: reporting period e.g. "1-Apr-26 to 30-Apr-26"
+        rows8 = list(ws.iter_rows(min_row=8, max_row=8, values_only=True))
+        if rows8:
+            period_text = str(rows8[0][0] or "").strip()
+            date_parts = re.findall(r'\d{1,2}[-/]\w{3}[-/]\d{2,4}', period_text)
+            if len(date_parts) >= 2:
+                d1 = _excel_serial_to_date(date_parts[0])
+                d2 = _excel_serial_to_date(date_parts[1])
+                if d1:
+                    result["report_period_start"] = d1.isoformat()
+                if d2:
+                    result["report_period_end"] = d2.isoformat()
+            elif len(date_parts) == 1:
+                d1 = _excel_serial_to_date(date_parts[0])
+                if d1:
+                    result["report_period_start"] = d1.isoformat()
+
+        # Data rows start at row 11 (rows 9–10 are column headings)
+        # Columns: A=Date, B=Particulars, C=Vch Type, D=Vch No, E=Debit, F=Credit
+        vouchers = []
+        source_total_paise = 0
+        calc_total_paise = 0
+        source_total_found = False
+        blank_run = 0
+
+        for row in ws.iter_rows(min_row=11, values_only=True):
+            if all(c is None for c in (row[:6] if len(row) >= 6 else row)):
+                blank_run += 1
+                if blank_run >= 3:
+                    break
+                continue
+            blank_run = 0
+
+            cell_a = row[0] if len(row) > 0 else None
+            cell_b = row[1] if len(row) > 1 else None
+            cell_c = row[2] if len(row) > 2 else None
+            cell_d = row[3] if len(row) > 3 else None
+            cell_e = row[4] if len(row) > 4 else None
+            cell_f = row[5] if len(row) > 5 else None
+
+            # Footer row: col A contains "Total" and col B is blank
+            cell_a_str = str(cell_a or "").strip().lower()
+            if "total" in cell_a_str and cell_b is None:
+                total_val = cell_e or cell_f
+                source_total_paise = _amount_to_paise(total_val)
+                source_total_found = True
+                continue
+
+            # Skip sub-headers and blank particulars
+            if not cell_b:
+                continue
+
+            voucher_date = _excel_serial_to_date(cell_a)
+            if voucher_date is None:
+                result["warnings"].append(
+                    f"Skipped row: could not parse date '{cell_a}' (Vch No: {cell_d})"
+                )
+                continue
+
+            voucher_type = str(cell_c or "").strip()
+            voucher_no = str(cell_d or "").strip()
+            customer_name = str(cell_b).strip()
+            debit_paise = _amount_to_paise(cell_e)
+            credit_paise = _amount_to_paise(cell_f)
+
+            fy = _sales_financial_year(voucher_date)
+            if result["financial_year"] is None:
+                result["financial_year"] = fy
+
+            identity_hash = _identity_hash_sales(
+                fy, voucher_type, voucher_no, customer_name, voucher_date.isoformat()
+            )
+            calc_total_paise += credit_paise
+
+            vouchers.append({
+                "voucher_date": voucher_date.isoformat(),
+                "customer_name_raw": customer_name,
+                "voucher_type": voucher_type,
+                "voucher_no": voucher_no,
+                "debit_paise": debit_paise,
+                "credit_paise": credit_paise,
+                "financial_year": fy,
+                "identity_hash": identity_hash,
+            })
+
+        wb.close()
+        result["vouchers"] = vouchers
+        result["source_total_paise"] = source_total_paise
+        result["calc_total_paise"] = calc_total_paise
+
+        if result["financial_year"] is None and result["report_period_start"]:
+            d = date.fromisoformat(result["report_period_start"])
+            result["financial_year"] = _sales_financial_year(d)
+
+        if not source_total_found:
+            result["warnings"].append("No total row found; source total cannot be verified.")
+        elif source_total_paise != calc_total_paise:
+            diff = abs(source_total_paise - calc_total_paise)
+            result["warnings"].append(
+                f"Source total (₹{source_total_paise/100:.2f}) differs from "
+                f"calculated total (₹{calc_total_paise/100:.2f}) by ₹{diff/100:.2f}."
+            )
+
+        if not vouchers:
+            result["warnings"].append("No transaction rows found in file.")
+
+    except Exception as exc:
+        result["warnings"].append(f"Parse error: {exc}")
+
+    return result
+
+
+def _parse_bills_receivable(raw_bytes):
+    """Parse a Tally Bills Receivable OOXML workbook.
+
+    Returns a dict:
+      snapshot_date, report_period_start, report_period_end  — ISO date strings or None
+      items                                                   — list of row dicts
+      source_total_paise                                      — footer total from file
+      calc_total_paise                                        — sum of parsed pending amounts
+      warnings                                                — list of warning strings
+    """
+    import openpyxl
+    result = {
+        "snapshot_date": None,
+        "report_period_start": None,
+        "report_period_end": None,
+        "items": [],
+        "source_total_paise": 0,
+        "calc_total_paise": 0,
+        "warnings": [],
+    }
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        ws = wb.active
+
+        # Row 8: reporting period including snapshot date
+        rows8 = list(ws.iter_rows(min_row=8, max_row=8, values_only=True))
+        if rows8:
+            period_text = str(rows8[0][0] or "").strip()
+            date_parts = re.findall(r'\d{1,2}[-/]\w{3}[-/]\d{2,4}', period_text)
+            if date_parts:
+                d_snap = _excel_serial_to_date(date_parts[-1])
+                if d_snap:
+                    result["snapshot_date"] = d_snap.isoformat()
+            if len(date_parts) >= 2:
+                d1 = _excel_serial_to_date(date_parts[0])
+                if d1:
+                    result["report_period_start"] = d1.isoformat()
+                result["report_period_end"] = result["snapshot_date"]
+
+        # Data rows start at row 12 (rows 9=Pending Bills label, 10–11 are headings)
+        # Columns: A=Date, B=Ref No, C=Party Name, D=Pending Amount, E=Due on, F=Overdue days
+        items = []
+        source_total_paise = 0
+        calc_total_paise = 0
+        source_total_found = False
+        blank_run = 0
+
+        for row in ws.iter_rows(min_row=12, values_only=True):
+            if all(c is None for c in (row[:6] if len(row) >= 6 else row)):
+                blank_run += 1
+                if blank_run >= 3:
+                    break
+                continue
+            blank_run = 0
+
+            cell_a = row[0] if len(row) > 0 else None
+            cell_b = row[1] if len(row) > 1 else None
+            cell_c = row[2] if len(row) > 2 else None
+            cell_d = row[3] if len(row) > 3 else None
+            cell_e = row[4] if len(row) > 4 else None
+            cell_f = row[5] if len(row) > 5 else None
+
+            # Footer: col C or A contains "Total" and col D has the total
+            cell_a_str = str(cell_a or "").strip().lower()
+            cell_c_str = str(cell_c or "").strip().lower()
+            if ("total" in cell_a_str or "total" in cell_c_str) and cell_d is not None:
+                source_total_paise = _amount_to_paise(cell_d)
+                source_total_found = True
+                continue
+
+            if not cell_c:
+                continue
+
+            invoice_date = _excel_serial_to_date(cell_a)
+            if invoice_date is None:
+                result["warnings"].append(
+                    f"Skipped row: could not parse invoice date '{cell_a}' (Ref: {cell_b})"
+                )
+                continue
+
+            ref_no = str(cell_b or "").strip()
+            customer_name = str(cell_c).strip()
+            pending_paise = _amount_to_paise(cell_d)
+            due_date = _excel_serial_to_date(cell_e)
+
+            overdue_days = None
+            if cell_f is not None:
+                try:
+                    od = int(float(str(cell_f).strip()))
+                    overdue_days = max(od, 0)
+                except (ValueError, TypeError):
+                    overdue_days = 0
+
+            fy = _sales_financial_year(invoice_date)
+            calc_total_paise += pending_paise
+
+            items.append({
+                "invoice_date": invoice_date.isoformat(),
+                "ref_no": ref_no,
+                "customer_name_raw": customer_name,
+                "pending_paise": pending_paise,
+                "due_date": due_date.isoformat() if due_date else None,
+                "overdue_days": overdue_days,
+                "financial_year": fy,
+            })
+
+        wb.close()
+        result["items"] = items
+        result["source_total_paise"] = source_total_paise
+        result["calc_total_paise"] = calc_total_paise
+
+        if not source_total_found:
+            result["warnings"].append("No total row found; source total cannot be verified.")
+        elif source_total_paise != calc_total_paise:
+            diff = abs(source_total_paise - calc_total_paise)
+            result["warnings"].append(
+                f"Source total (₹{source_total_paise/100:.2f}) differs from "
+                f"calculated total (₹{calc_total_paise/100:.2f}) by ₹{diff/100:.2f}."
+            )
+
+        if not items:
+            result["warnings"].append("No pending bills found in file.")
+
+    except Exception as exc:
+        result["warnings"].append(f"Parse error: {exc}")
+
+    return result
+
+
+def _match_tally_customer(tally_name, db):
+    """Find the best matching app customer for a Tally name string.
+
+    Returns (customer_id, confidence) where confidence is one of:
+    'exact', 'alias', 'fuzzy', 'none'.
+    """
+    if not tally_name:
+        return None, "none"
+    norm = _normalize_name(tally_name)
+    # 1. Exact match on company_name
+    row = db.execute(
+        "SELECT id FROM customers WHERE lower(trim(company_name)) = ? AND is_active = 1",
+        (norm,)
+    ).fetchone()
+    if row:
+        return row["id"], "exact"
+    # 2. Alias match
+    row = db.execute(
+        """SELECT c.id FROM customers c
+           JOIN customer_aliases ca ON ca.customer_id = c.id
+           WHERE lower(trim(ca.alias)) = ? AND c.is_active = 1""",
+        (norm,)
+    ).fetchone()
+    if row:
+        return row["id"], "alias"
+    # 3. Fuzzy (difflib, threshold ≥ 0.80)
+    customers = db.execute(
+        "SELECT id, company_name FROM customers WHERE is_active = 1"
+    ).fetchall()
+    best_ratio = 0.0
+    best_id = None
+    for c in customers:
+        ratio = difflib.SequenceMatcher(None, norm, _normalize_name(c["company_name"])).ratio()
+        if ratio > best_ratio:
+            best_ratio = ratio
+            best_id = c["id"]
+    if best_ratio >= 0.80:
+        return best_id, "fuzzy"
+    return None, "none"
+
+
+def _run_tally_customer_matching(batch_id, report_type, db):
+    """Fill customer_id / match_confidence for all rows in a pending batch."""
+    ts = now_str()
+    if report_type == "sales_register":
+        rows = db.execute(
+            "SELECT id, customer_name_raw FROM tally_sales_vouchers "
+            "WHERE batch_id=? AND customer_id IS NULL",
+            (batch_id,)
+        ).fetchall()
+        for row in rows:
+            cid, conf = _match_tally_customer(row["customer_name_raw"], db)
+            db.execute(
+                "UPDATE tally_sales_vouchers SET customer_id=?, match_confidence=? WHERE id=?",
+                (cid, conf, row["id"])
+            )
+    else:
+        snap = db.execute(
+            "SELECT id FROM tally_receivable_snapshots WHERE batch_id=?", (batch_id,)
+        ).fetchone()
+        if snap:
+            rows = db.execute(
+                "SELECT id, customer_name_raw FROM tally_receivable_items "
+                "WHERE snapshot_id=? AND customer_id IS NULL",
+                (snap["id"],)
+            ).fetchall()
+            for row in rows:
+                cid, conf = _match_tally_customer(row["customer_name_raw"], db)
+                db.execute(
+                    "UPDATE tally_receivable_items "
+                    "SET customer_id=?, match_confidence=? WHERE id=?",
+                    (cid, conf, row["id"])
+                )
+    db.commit()
+
+
+def _check_sales_duplicate_vouchers(batch_id, db):
+    """Mark duplicate vouchers against previously approved batches and within-batch duplicates."""
+    batch_vouchers = db.execute(
+        "SELECT id, identity_hash FROM tally_sales_vouchers WHERE batch_id=?",
+        (batch_id,)
+    ).fetchall()
+
+    # Check against approved batches
+    for v in batch_vouchers:
+        existing = db.execute(
+            """SELECT tsv.id FROM tally_sales_vouchers tsv
+               JOIN tally_import_batches tib ON tib.id = tsv.batch_id
+               WHERE tsv.identity_hash = ? AND tib.status = 'approved'
+               AND tsv.batch_id != ?
+               LIMIT 1""",
+            (v["identity_hash"], batch_id)
+        ).fetchone()
+        if existing:
+            db.execute(
+                "UPDATE tally_sales_vouchers "
+                "SET is_duplicate=1, duplicate_of_id=? WHERE id=?",
+                (existing["id"], v["id"])
+            )
+
+    # Within-batch deduplication
+    seen = {}
+    for v in batch_vouchers:
+        h = v["identity_hash"]
+        if h in seen:
+            db.execute(
+                "UPDATE tally_sales_vouchers "
+                "SET is_duplicate=1, duplicate_of_id=? WHERE id=?",
+                (seen[h], v["id"])
+            )
+        else:
+            seen[h] = v["id"]
+
+    db.commit()
+
+    dup_count = db.execute(
+        "SELECT COUNT(*) FROM tally_sales_vouchers WHERE batch_id=? AND is_duplicate=1",
+        (batch_id,)
+    ).fetchone()[0]
+
+    if dup_count > 0:
+        batch = db.execute(
+            "SELECT validation_warnings FROM tally_import_batches WHERE id=?", (batch_id,)
+        ).fetchone()
+        warnings = json.loads(batch["validation_warnings"] or "[]")
+        warnings.append(
+            f"{dup_count} voucher(s) are duplicates of previously approved records."
+        )
+        db.execute(
+            "UPDATE tally_import_batches SET validation_warnings=? WHERE id=?",
+            (json.dumps(warnings), batch_id)
+        )
+        db.commit()
+
+
+# ---------------------------------------------------------------------------
+# Phase 5A: Finance Routes
+# ---------------------------------------------------------------------------
+
+@app.route("/finance")
+@login_required
+@admin_required
+def finance_hub():
+    db = get_db()
+    pending_batches = db.execute(
+        "SELECT COUNT(*) FROM tally_import_batches WHERE status='pending'"
+    ).fetchone()[0]
+    approved_batches = db.execute(
+        "SELECT COUNT(*) FROM tally_import_batches WHERE status='approved'"
+    ).fetchone()[0]
+    latest_receivable = db.execute(
+        """SELECT trs.snapshot_date,
+                  trs.source_total_paise,
+                  trs.calc_total_paise,
+                  COUNT(tri.id) AS item_count
+           FROM tally_receivable_snapshots trs
+           LEFT JOIN tally_receivable_items tri ON tri.snapshot_id = trs.id
+           WHERE trs.is_current = 1
+           GROUP BY trs.id
+           ORDER BY trs.snapshot_date DESC
+           LIMIT 1"""
+    ).fetchone()
+    return render_template(
+        "finance_hub.html",
+        pending_batches=pending_batches,
+        approved_batches=approved_batches,
+        latest_receivable=latest_receivable,
+    )
+
+
+@app.route("/finance/import", methods=["GET", "POST"])
+@login_required
+@admin_required
+def finance_import():
+    if request.method == "GET":
+        return render_template("finance_import.html")
+
+    # POST — CSRF is validated globally by before_request hook
+    files = request.files.getlist("files")
+    if not files or all(f.filename == "" for f in files):
+        flash("No files selected.", "error")
+        return redirect(url_for("finance_import"))
+
+    if len(files) > FINANCE_MAX_FILES_PER_UPLOAD:
+        flash(f"Too many files. Maximum {FINANCE_MAX_FILES_PER_UPLOAD} per upload.", "error")
+        return redirect(url_for("finance_import"))
+
+    db = get_db()
+    user = get_current_user()
+    created_batch_ids = []
+    errors = []
+
+    os.makedirs(FINANCE_UPLOAD_DIR, exist_ok=True)
+
+    for f in files:
+        if not f.filename:
+            continue
+
+        raw_bytes = f.read(FINANCE_MAX_FILE_SIZE + 1)
+        if len(raw_bytes) > FINANCE_MAX_FILE_SIZE:
+            errors.append(f"{f.filename}: file exceeds 10 MB limit.")
+            continue
+
+        if len(raw_bytes) < 4 or raw_bytes[:4] != _OOXML_MAGIC:
+            errors.append(f"{f.filename}: not a valid Excel OOXML (.xlsx) file.")
+            continue
+
+        report_type = _detect_tally_report_type(raw_bytes)
+        if report_type is None:
+            errors.append(
+                f"{f.filename}: could not identify as Sales Register or Bills Receivable."
+            )
+            continue
+
+        checksum = _file_checksum(raw_bytes)
+        existing = db.execute(
+            "SELECT id FROM tally_import_batches WHERE file_checksum=?", (checksum,)
+        ).fetchone()
+        if existing:
+            errors.append(
+                f"{f.filename}: this file was already imported (batch #{existing['id']})."
+            )
+            continue
+
+        # Store privately with UUID filename
+        stored_name = f"finance_{uuid.uuid4().hex}.xlsx"
+        stored_path = os.path.join(FINANCE_UPLOAD_DIR, stored_name)
+        with open(stored_path, "wb") as fp:
+            fp.write(raw_bytes)
+
+        # Parse
+        if report_type == "sales_register":
+            parsed = _parse_sales_register(raw_bytes)
+            period_start = parsed["report_period_start"]
+            period_end = parsed["report_period_end"]
+            snapshot_date = None
+            financial_year = parsed["financial_year"]
+            source_total = parsed["source_total_paise"]
+            calc_total = parsed["calc_total_paise"]
+            row_count = len(parsed["vouchers"])
+            warnings = parsed["warnings"]
+        else:
+            parsed = _parse_bills_receivable(raw_bytes)
+            period_start = parsed["report_period_start"]
+            period_end = parsed["report_period_end"]
+            snapshot_date = parsed["snapshot_date"]
+            financial_year = None
+            source_total = parsed["source_total_paise"]
+            calc_total = parsed["calc_total_paise"]
+            row_count = len(parsed["items"])
+            warnings = parsed["warnings"]
+
+        ts = now_str()
+        cur = db.execute(
+            """INSERT INTO tally_import_batches
+               (report_type, source_filename, stored_filename, file_checksum,
+                report_period_start, report_period_end, snapshot_date, financial_year,
+                source_total_paise, calc_total_paise, row_count,
+                status, validation_warnings, submitted_by, submitted_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                report_type, f.filename, stored_name, checksum,
+                period_start, period_end, snapshot_date, financial_year,
+                source_total, calc_total, row_count,
+                "pending", json.dumps(warnings), user["id"], ts,
+            ),
+        )
+        batch_id = cur.lastrowid
+
+        if report_type == "sales_register":
+            for v in parsed["vouchers"]:
+                db.execute(
+                    """INSERT INTO tally_sales_vouchers
+                       (batch_id, voucher_date, customer_name_raw, voucher_type,
+                        voucher_no, debit_paise, credit_paise, financial_year,
+                        identity_hash, is_duplicate, created_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,0,?)""",
+                    (
+                        batch_id,
+                        v["voucher_date"], v["customer_name_raw"],
+                        v["voucher_type"], v["voucher_no"],
+                        v["debit_paise"], v["credit_paise"],
+                        v["financial_year"], v["identity_hash"],
+                        ts,
+                    ),
+                )
+        else:
+            cur2 = db.execute(
+                """INSERT INTO tally_receivable_snapshots
+                   (batch_id, snapshot_date, report_period_start, report_period_end,
+                    source_total_paise, calc_total_paise, is_current, created_at)
+                   VALUES (?,?,?,?,?,?,0,?)""",
+                (batch_id, snapshot_date, period_start, period_end,
+                 source_total, calc_total, ts),
+            )
+            snap_id = cur2.lastrowid
+            for item in parsed["items"]:
+                db.execute(
+                    """INSERT INTO tally_receivable_items
+                       (snapshot_id, invoice_date, ref_no, customer_name_raw,
+                        pending_paise, due_date, overdue_days, financial_year,
+                        created_at)
+                       VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (
+                        snap_id,
+                        item["invoice_date"], item["ref_no"],
+                        item["customer_name_raw"], item["pending_paise"],
+                        item["due_date"], item["overdue_days"],
+                        item["financial_year"], ts,
+                    ),
+                )
+
+        db.execute(
+            """INSERT INTO tally_import_audit
+               (batch_id, action, actor_id, details, created_at)
+               VALUES (?,?,?,?,?)""",
+            (batch_id, "submitted", user["id"],
+             json.dumps({"filename": f.filename, "rows": row_count}), ts),
+        )
+        db.commit()
+
+        # Customer matching and duplicate detection (after commit)
+        _run_tally_customer_matching(batch_id, report_type, db)
+        if report_type == "sales_register":
+            _check_sales_duplicate_vouchers(batch_id, db)
+
+        created_batch_ids.append(batch_id)
+
+    for err in errors:
+        flash(err, "error")
+
+    if not created_batch_ids:
+        return redirect(url_for("finance_import"))
+
+    if len(created_batch_ids) == 1:
+        flash("File imported. Review the preview below and approve before data is applied.", "success")
+        return redirect(url_for("finance_batch_preview", bid=created_batch_ids[0]))
+
+    flash(
+        f"{len(created_batch_ids)} files imported. Review each batch before approving.",
+        "success",
+    )
+    return redirect(url_for("finance_batches_list"))
+
+
+@app.route("/finance/import/<int:bid>")
+@login_required
+@admin_required
+def finance_batch_preview(bid):
+    db = get_db()
+    batch = db.execute("SELECT * FROM tally_import_batches WHERE id=?", (bid,)).fetchone()
+    if not batch:
+        abort(404)
+
+    warnings = json.loads(batch["validation_warnings"] or "[]")
+    vouchers = []
+    snapshot = None
+    items = []
+    dup_count = 0
+    unmatched_count = 0
+
+    if batch["report_type"] == "sales_register":
+        vouchers = db.execute(
+            """SELECT tsv.*, c.company_name AS matched_customer_name
+               FROM tally_sales_vouchers tsv
+               LEFT JOIN customers c ON c.id = tsv.customer_id
+               WHERE tsv.batch_id = ?
+               ORDER BY tsv.voucher_date, tsv.voucher_no
+               LIMIT 50""",
+            (bid,)
+        ).fetchall()
+        dup_count = db.execute(
+            "SELECT COUNT(*) FROM tally_sales_vouchers WHERE batch_id=? AND is_duplicate=1",
+            (bid,)
+        ).fetchone()[0]
+        unmatched_count = db.execute(
+            "SELECT COUNT(DISTINCT customer_name_raw) "
+            "FROM tally_sales_vouchers WHERE batch_id=? AND customer_id IS NULL",
+            (bid,)
+        ).fetchone()[0]
+    else:
+        snapshot = db.execute(
+            "SELECT * FROM tally_receivable_snapshots WHERE batch_id=?", (bid,)
+        ).fetchone()
+        if snapshot:
+            items = db.execute(
+                """SELECT tri.*, c.company_name AS matched_customer_name
+                   FROM tally_receivable_items tri
+                   LEFT JOIN customers c ON c.id = tri.customer_id
+                   WHERE tri.snapshot_id = ?
+                   ORDER BY tri.invoice_date
+                   LIMIT 50""",
+                (snapshot["id"],)
+            ).fetchall()
+        unmatched_count = db.execute(
+            """SELECT COUNT(DISTINCT tri.customer_name_raw)
+               FROM tally_receivable_items tri
+               JOIN tally_receivable_snapshots trs ON trs.id = tri.snapshot_id
+               WHERE trs.batch_id = ? AND tri.customer_id IS NULL""",
+            (bid,)
+        ).fetchone()[0]
+
+    audit_log = db.execute(
+        """SELECT tia.*, u.name AS actor_name
+           FROM tally_import_audit tia
+           LEFT JOIN users u ON u.id = tia.actor_id
+           WHERE tia.batch_id = ?
+           ORDER BY tia.created_at DESC
+           LIMIT 10""",
+        (bid,)
+    ).fetchall()
+
+    return render_template(
+        "finance_batch_preview.html",
+        batch=batch,
+        warnings=warnings,
+        vouchers=vouchers,
+        snapshot=snapshot,
+        items=items,
+        dup_count=dup_count,
+        unmatched_count=unmatched_count,
+        audit_log=audit_log,
+    )
+
+
+@app.route("/finance/import/<int:bid>/approve", methods=["POST"])
+@login_required
+@admin_required
+def finance_batch_approve(bid):
+    db = get_db()
+    batch = db.execute("SELECT * FROM tally_import_batches WHERE id=?", (bid,)).fetchone()
+    if not batch:
+        abort(404)
+    if batch["status"] != "pending":
+        flash("This batch is not in pending status.", "error")
+        return redirect(url_for("finance_batch_preview", bid=bid))
+
+    user = get_current_user()
+    ts = now_str()
+
+    try:
+        db.execute(
+            """UPDATE tally_import_batches
+               SET status='approved', approved_by=?, approved_at=?
+               WHERE id=?""",
+            (user["id"], ts, bid),
+        )
+
+        # Bills receivable: set this as the current snapshot; unset all prior current
+        if batch["report_type"] == "bills_receivable":
+            snap = db.execute(
+                "SELECT id FROM tally_receivable_snapshots WHERE batch_id=?", (bid,)
+            ).fetchone()
+            if snap:
+                db.execute(
+                    "UPDATE tally_receivable_snapshots SET is_current=0 WHERE is_current=1"
+                )
+                db.execute(
+                    "UPDATE tally_receivable_snapshots SET is_current=1 WHERE id=?",
+                    (snap["id"],)
+                )
+
+        db.execute(
+            """INSERT INTO tally_import_audit
+               (batch_id, action, actor_id, details, created_at)
+               VALUES (?,?,?,?,?)""",
+            (bid, "approved", user["id"],
+             json.dumps({"rows": batch["row_count"]}), ts),
+        )
+        log_audit(
+            "tally_import_approve", "tally_import_batches", bid,
+            old_values={"status": "pending"},
+            new_values={"status": "approved"},
+        )
+        db.commit()
+        flash("Import batch approved. Data is now part of the finance records.", "success")
+    except Exception as exc:
+        db.rollback()
+        flash(f"Approval failed: {exc}", "error")
+
+    return redirect(url_for("finance_batch_preview", bid=bid))
+
+
+@app.route("/finance/import/<int:bid>/reject", methods=["POST"])
+@login_required
+@admin_required
+def finance_batch_reject(bid):
+    db = get_db()
+    batch = db.execute("SELECT * FROM tally_import_batches WHERE id=?", (bid,)).fetchone()
+    if not batch:
+        abort(404)
+    if batch["status"] != "pending":
+        flash("This batch is not in pending status.", "error")
+        return redirect(url_for("finance_batch_preview", bid=bid))
+
+    reason = request.form.get("rejection_reason", "").strip() or "No reason given."
+    user = get_current_user()
+    ts = now_str()
+
+    db.execute(
+        """UPDATE tally_import_batches
+           SET status='rejected', rejection_reason=?, approved_by=?, approved_at=?
+           WHERE id=?""",
+        (reason, user["id"], ts, bid),
+    )
+    db.execute(
+        """INSERT INTO tally_import_audit
+           (batch_id, action, actor_id, details, created_at)
+           VALUES (?,?,?,?,?)""",
+        (bid, "rejected", user["id"], json.dumps({"reason": reason}), ts),
+    )
+    db.commit()
+    log_audit(
+        "tally_import_reject", "tally_import_batches", bid,
+        old_values={"status": "pending"},
+        new_values={"status": "rejected", "reason": reason},
+    )
+    flash("Import batch rejected.", "success")
+    return redirect(url_for("finance_batches_list"))
+
+
+@app.route("/finance/batches")
+@login_required
+@admin_required
+def finance_batches_list():
+    db = get_db()
+    batches = db.execute(
+        """SELECT tib.*,
+                  u.name AS submitted_by_name,
+                  au.name AS approved_by_name
+           FROM tally_import_batches tib
+           LEFT JOIN users u  ON u.id  = tib.submitted_by
+           LEFT JOIN users au ON au.id = tib.approved_by
+           ORDER BY tib.submitted_at DESC"""
+    ).fetchall()
+    return render_template("finance_batches.html", batches=batches)
 
 
 # ---------------------------------------------------------------------------

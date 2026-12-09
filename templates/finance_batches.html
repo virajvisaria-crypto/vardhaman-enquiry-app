@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Import Batches</h1>
+  <div style="display:flex;gap:8px">
+    <a href="{{ url_for('finance_import') }}" class="btn btn-primary">New Import</a>
+    <a href="{{ url_for('finance_hub') }}" class="btn">Finance</a>
+  </div>
+</div>
+
+{% if batches %}
+<div class="table-wrap">
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>File</th>
+        <th>Type</th>
+        <th>Period / Snapshot</th>
+        <th>FY</th>
+        <th>Rows</th>
+        <th>Source Total</th>
+        <th>Status</th>
+        <th>Submitted</th>
+        <th>Approved / Rejected by</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for b in batches %}
+      <tr>
+        <td><a href="{{ url_for('finance_batch_preview', bid=b.id) }}">{{ b.id }}</a></td>
+        <td><a href="{{ url_for('finance_batch_preview', bid=b.id) }}">{{ b.source_filename }}</a></td>
+        <td>{{ 'Sales Reg.' if b.report_type == 'sales_register' else 'Bills Recv.' }}</td>
+        <td>
+          {% if b.report_type == 'bills_receivable' %}
+            {{ b.snapshot_date or '—' }}
+          {% else %}
+            {{ b.report_period_start or '—' }}{% if b.report_period_end %} to {{ b.report_period_end }}{% endif %}
+          {% endif %}
+        </td>
+        <td>{{ b.financial_year or '—' }}</td>
+        <td>{{ b.row_count }}</td>
+        <td>₹{{ "{:,.0f}".format((b.source_total_paise or 0) / 100) }}</td>
+        <td>
+          {% if b.status == 'approved' %}
+            <span class="badge badge-success">approved</span>
+          {% elif b.status == 'rejected' %}
+            <span class="badge badge-error">rejected</span>
+          {% else %}
+            <span class="badge badge-warn">pending</span>
+          {% endif %}
+        </td>
+        <td style="font-size:0.85em">{{ b.submitted_at[:10] if b.submitted_at else '—' }}<br>
+          <span class="text-muted">{{ b.submitted_by_name or '—' }}</span>
+        </td>
+        <td style="font-size:0.85em">
+          {% if b.approved_at %}
+            {{ b.approved_at[:10] }}<br>
+            <span class="text-muted">{{ b.approved_by_name or '—' }}</span>
+          {% else %}—{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="panel">
+  <p class="text-muted">No import batches yet. <a href="{{ url_for('finance_import') }}">Import Tally data</a> to get started.</p>
+</div>
+{% endif %}
+{% endblock %}

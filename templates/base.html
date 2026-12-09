@@ -27,6 +27,7 @@
       <a href="{{ url_for('feedback_list') }}" class="{{ 'active' if request.path.startswith('/feedback') }}">Feedback</a>
       {% if current_user.is_admin %}
       <div class="nav-section">Admin</div>
+      <a href="{{ url_for('finance_hub') }}" class="{{ 'active' if request.path.startswith('/finance') }}">Finance</a>
       <a href="{{ url_for('masters_customers') }}" class="{{ 'active' if request.path.startswith('/masters/customers') }}">Customers</a>
       <a href="{{ url_for('masters_products') }}" class="{{ 'active' if request.path == url_for('masters_products') }}">Products</a>
       <a href="{{ url_for('masters_salespeople') }}" class="{{ 'active' if request.path == url_for('masters_salespeople') }}">Salespeople</a>

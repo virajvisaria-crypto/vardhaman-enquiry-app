@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Finance</h1>
+  <a href="{{ url_for('finance_import') }}" class="btn btn-primary">Import Tally Data</a>
+</div>
+
+<div class="two-panel">
+  <div class="panel">
+    <h2>Import Batches</h2>
+    <div class="stat-row">
+      <div class="stat-card {% if pending_batches > 0 %}stat-warn{% endif %}">
+        <div class="stat-value">{{ pending_batches }}</div>
+        <div class="stat-label">Pending Review</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-value">{{ approved_batches }}</div>
+        <div class="stat-label">Approved</div>
+      </div>
+    </div>
+    {% if pending_batches > 0 %}
+    <div class="alert alert-warn" style="margin-top:12px">
+      {{ pending_batches }} import batch{{ 'es' if pending_batches != 1 }} awaiting review and approval.
+      <a href="{{ url_for('finance_batches_list') }}">Review now</a>
+    </div>
+    {% endif %}
+    <div style="margin-top:16px">
+      <a href="{{ url_for('finance_batches_list') }}" class="btn">View All Batches</a>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Outstanding Receivables</h2>
+    {% if latest_receivable %}
+    <p class="text-muted" style="margin-bottom:8px">
+      Snapshot date: <strong>{{ latest_receivable.snapshot_date }}</strong>
+    </p>
+    <div class="stat-row">
+      <div class="stat-card">
+        <div class="stat-value">{{ latest_receivable.item_count }}</div>
+        <div class="stat-label">Pending Bills</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-value">₹{{ "{:,.0f}".format(latest_receivable.source_total_paise / 100) }}</div>
+        <div class="stat-label">Total Outstanding</div>
+      </div>
+    </div>
+    <p class="text-muted" style="margin-top:8px;font-size:0.82em">
+      Source: Tally-reported value. Import a newer Bills Receivable file to update.
+    </p>
+    {% else %}
+    <p class="text-muted">No Bills Receivable snapshot imported yet.</p>
+    <a href="{{ url_for('finance_import') }}" class="btn" style="margin-top:8px">Import Bills Receivable</a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="panel" style="margin-top:20px">
+  <h2>About Finance Import</h2>
+  <ul style="margin:0;padding-left:20px;line-height:1.8">
+    <li><strong>Sales Register</strong> — monthly Tally export of sales vouchers. Import one or more months at once.</li>
+    <li><strong>Bills Receivable</strong> — point-in-time outstanding invoice snapshot. Each approved snapshot replaces the previous one as the current view.</li>
+    <li>Files are accepted in OOXML format (.xlsx) even if saved with a .xls extension.</li>
+    <li>All imports require explicit partner approval before data is applied.</li>
+    <li>Duplicate vouchers from re-importing the same month are automatically detected.</li>
+  </ul>
+</div>
+{% endblock %}

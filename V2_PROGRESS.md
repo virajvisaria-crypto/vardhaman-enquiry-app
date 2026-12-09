@@ -543,5 +543,93 @@ New test classes in test_phase4.py:
 
 ---
 
-## Phase 5 — Next
-Finance, Tally and commissions (requirements to be provided).
+## Phase 5A — Secure Finance Import Framework  (COMPLETED 2026-12-10)
+
+### Completed tasks
+- [x] Migration 022 — `tally_import_batches` (source metadata, checksums, approval status)
+- [x] Migration 023 — `tally_sales_vouchers` (Sales Register rows; identity hash deduplication)
+- [x] Migration 024 — `tally_receivable_snapshots` + `tally_receivable_items` (Bills Receivable)
+- [x] Migration 025 — `tally_customer_match_suggestions` (name-based customer linking)
+- [x] Migration 026 — `tally_import_audit` (approval and change history)
+- [x] `hashlib` import added; `openpyxl>=3.1.0` added to requirements.txt
+- [x] `_excel_serial_to_date()` — handles Python date/datetime passthrough, numeric serial (with 1900 leap-year bug correction), and common string formats
+- [x] `_amount_to_paise()` — exact integer-paise conversion from float/string; comma-stripping
+- [x] `_sales_financial_year()` — Indian FY (April–March) string from date
+- [x] `_identity_hash_sales()` — SHA-256 deduplication key (FY + vch type + vch no + normalised customer + date)
+- [x] `_file_checksum()` — SHA-256 of raw file bytes for duplicate-file detection
+- [x] `_detect_tally_report_type()` — detects Sales Register vs Bills Receivable by OOXML magic bytes + row 7 title; rejects non-OOXML
+- [x] `_parse_sales_register()` — parses OOXML workbook; date conversion; credit total; footer reconciliation; period header extraction; warnings
+- [x] `_parse_bills_receivable()` — parses OOXML workbook; preserves older-FY invoices; zero/blank overdue days; snapshot date extraction; footer reconciliation
+- [x] `_match_tally_customer()` — 3-tier matching: exact name → alias → difflib fuzzy (threshold 0.80)
+- [x] `_run_tally_customer_matching()` — fills customer_id/match_confidence for all batch rows
+- [x] `_check_sales_duplicate_vouchers()` — marks duplicates against approved batches and within-batch
+- [x] Finance navigation link added in Admin sidebar section
+- [x] `GET /finance` — Finance hub with pending/approved counts and current receivables summary
+- [x] `GET/POST /finance/import` — Upload form; OOXML magic-byte check; 10 MB per file limit; 12 files max; type detection; duplicate-file rejection; per-file parsing and batch creation; customer matching and duplicate detection; redirects to preview
+- [x] `GET /finance/import/<bid>` — Batch preview: metadata, totals match/mismatch badge, validation warnings, first 50 rows, approval/rejection controls, audit log
+- [x] `POST /finance/import/<bid>/approve` — Transactional approval; Bills Receivable sets `is_current` flag (and unsets all prior current); writes audit entry and log_audit
+- [x] `POST /finance/import/<bid>/reject` — Rejection with reason; writes audit entry
+- [x] `GET /finance/batches` — Full import batch list with status badges
+- [x] `.gitignore` updated: `finance_uploads/` added with explanatory comment
+- [x] Uploaded files stored privately in `FINANCE_UPLOAD_DIR` (env var, Railway-ready) with UUID filenames
+- [x] No automatic data application on file selection; explicit partner approval required
+- [x] Enquiry, order and invoice records verified unchanged by import operations
+
+### Files changed
+| File | Change |
+|------|--------|
+| `app.py` | `hashlib` import; migrations 022–026; `_excel_serial_to_date`, `_amount_to_paise`, `_sales_financial_year`, `_identity_hash_sales`, `_file_checksum`, `_detect_tally_report_type`, `_parse_sales_register`, `_parse_bills_receivable`, `_match_tally_customer`, `_run_tally_customer_matching`, `_check_sales_duplicate_vouchers`; finance routes; `FINANCE_UPLOAD_DIR` constant |
+| `requirements.txt` | `openpyxl>=3.1.0` added |
+| `.gitignore` | `finance_uploads/` added |
+| `templates/base.html` | Finance nav link in Admin section |
+| `templates/finance_hub.html` | New — Finance overview hub |
+| `templates/finance_import.html` | New — Upload form |
+| `templates/finance_batch_preview.html` | New — Batch preview with approval/rejection |
+| `templates/finance_batches.html` | New — Import batch list |
+| `test_phase5a.py` | Phase 5A test suite (new, 87 tests) |
+| `V2_PROGRESS.md` | This section |
+
+### Migrations
+| Version | Name | Description |
+|---------|------|-------------|
+| 22 | tally import batches | Batch metadata, checksums, status, submitted_by, approved_by |
+| 23 | tally sales vouchers | Sales voucher rows; identity_hash; customer FK; duplicate flag |
+| 24 | tally receivables | Receivable snapshots (is_current) + receivable items (overdue_days, FKs) |
+| 25 | tally customer matches | Customer name match suggestions (pending/approved/rejected) |
+| 26 | tally import audit | Per-batch action audit trail |
+
+### Test results
+```
+Phase 1:  30 passed, 0 failed   (python3 test_phase1.py)
+Phase 2:  58 passed, 0 failed   (python3 test_phase2.py)
+Phase 3:  61 passed, 0 failed   (python3 test_phase3.py)
+Phase 4:  53 passed, 0 failed   (python3 test_phase4.py)
+Phase 5A: 87 passed, 0 failed   (python3 test_phase5a.py)
+Total:   289 passed, 0 failed
+```
+
+### Security checks
+- Authentication: all /finance/* routes require `@login_required` + `@admin_required`
+- CSRF: all POST operations protected by global `before_request` CSRF hook
+- File upload: OOXML magic-byte check (`PK\x03\x04`) before parsing; 10 MB per-file limit; UUID-based private storage in `finance_uploads/` (outside static/); never logged to console
+- Duplicate-file rejection: SHA-256 checksum compared before storing
+- No macro execution: `openpyxl` with `data_only=True` does not execute macros or external links
+- Stored filenames are UUID-based (path traversal prevention)
+- `finance_uploads/` added to `.gitignore`; no real financial data in repository
+- Financial amount precision: integer paise (×100) throughout; no floating-point currency arithmetic in DB
+
+### Technical decisions
+- **OOXML detection by content**: Files are accepted regardless of `.xls` or `.xlsx` extension; detection uses ZIP magic bytes (`PK\x03\x04`) then row 7 cell content. This correctly handles the described source files.
+- **Integer paise**: All amounts stored as INTEGER paise in SQLite; no REAL columns for financial data. Avoids floating-point rounding errors.
+- **Snapshot model for receivables**: Each approved Bills Receivable file creates one snapshot row. `is_current=1` on the most recently approved snapshot. Never merged; multiple snapshots preserved for history. An invoice disappearing from a later snapshot does not trigger automatic reconciliation.
+- **Sales Register deduplication**: Identity hash covers (financial_year, voucher_type, voucher_no, normalised_customer_name, date). Re-importing the same month marks duplicates; they remain visible for review but do not double-count. Within-batch duplicates also flagged.
+- **Customer matching**: Three-tier (exact → alias → fuzzy); unmatched customers stored with `match_confidence='none'`; they remain in financial totals. No automatic alias creation on import.
+- **No auto-import**: Upload stores data in `pending` status; partner must explicitly approve. Rejecting a batch does not delete the stored file (audit trail preserved).
+- **Railway storage**: `FINANCE_UPLOAD_DIR` env var selects the upload directory; defaults to `finance_uploads/` locally. Must be pointed at a persistent volume on Railway before production use.
+
+### Remaining issues / notes for Phase 5B
+- Customer match suggestions UI (review/approve uncertain fuzzy matches) — current preview shows match confidence but no inline approval flow for fuzzy matches
+- Invoice matching (Tally ref → enquiry invoice) not yet implemented
+- Commission calculation not yet implemented
+- Finance hub does not yet show monthly sales totals from approved batches (read path)
+- Bills Receivable detail view (drill into current snapshot) not yet implemented

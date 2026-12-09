@@ -2,3 +2,7 @@
 __pycache__/
 *.pyc
 .env
+# Finance import uploads (may contain confidential financial data)
+finance_uploads/
+# Actual financial workbooks must never be committed
+# (test fixtures are generated programmatically, not stored as files)
