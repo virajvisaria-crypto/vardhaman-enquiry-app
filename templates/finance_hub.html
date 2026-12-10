@@ -2,67 +2,91 @@
 {% block content %}
 <div class="page-header">
   <h1>Finance</h1>
-  <a href="{{ url_for('finance_import') }}" class="btn btn-primary">Import Tally Data</a>
+  <div style="display:flex;gap:8px">
+    <a href="{{ url_for('finance_outstanding') }}" class="btn btn-primary">Outstanding</a>
+    <a href="{{ url_for('finance_import') }}" class="btn">Import Tally</a>
+    <a href="{{ url_for('finance_batches_list') }}" class="btn">Batches</a>
+  </div>
 </div>
 
-<div class="two-panel">
-  <div class="panel">
-    <h2>Import Batches</h2>
-    <div class="stat-row">
-      <div class="stat-card {% if pending_batches > 0 %}stat-warn{% endif %}">
-        <div class="stat-value">{{ pending_batches }}</div>
-        <div class="stat-label">Pending Review</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-value">{{ approved_batches }}</div>
-        <div class="stat-label">Approved</div>
-      </div>
-    </div>
-    {% if pending_batches > 0 %}
-    <div class="alert alert-warn" style="margin-top:12px">
-      {{ pending_batches }} import batch{{ 'es' if pending_batches != 1 }} awaiting review and approval.
-      <a href="{{ url_for('finance_batches_list') }}">Review now</a>
-    </div>
-    {% endif %}
-    <div style="margin-top:16px">
-      <a href="{{ url_for('finance_batches_list') }}" class="btn">View All Batches</a>
-    </div>
-  </div>
+{% if pending_batches > 0 %}
+<div class="alert alert-warn" style="margin-bottom:1rem">
+  <strong>{{ pending_batches }} import batch{{ 'es' if pending_batches != 1 else '' }} pending approval.</strong>
+  <a href="{{ url_for('finance_batches_list') }}">Review now</a>
+</div>
+{% endif %}
 
-  <div class="panel">
-    <h2>Outstanding Receivables</h2>
+{% if pending_fuzzy > 0 %}
+<div class="alert alert-warn" style="margin-bottom:1rem">
+  <strong>{{ pending_fuzzy }} customer match{{ 'es' if pending_fuzzy != 1 else '' }} need review.</strong>
+  <a href="{{ url_for('finance_reconcile_customers') }}">Reconcile customers</a>
+</div>
+{% endif %}
+
+{# --- Receivables Summary --- #}
+<div class="panel" style="margin-bottom:1.5rem">
+  <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:1rem">
+    <h2 style="margin:0">Outstanding Receivables</h2>
     {% if latest_receivable %}
-    <p class="text-muted" style="margin-bottom:8px">
-      Snapshot date: <strong>{{ latest_receivable.snapshot_date }}</strong>
-    </p>
-    <div class="stat-row">
-      <div class="stat-card">
-        <div class="stat-value">{{ latest_receivable.item_count }}</div>
-        <div class="stat-label">Pending Bills</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-value">₹{{ "{:,.0f}".format(latest_receivable.source_total_paise / 100) }}</div>
-        <div class="stat-label">Total Outstanding</div>
-      </div>
-    </div>
-    <p class="text-muted" style="margin-top:8px;font-size:0.82em">
-      Source: Tally-reported value. Import a newer Bills Receivable file to update.
-    </p>
-    {% else %}
-    <p class="text-muted">No Bills Receivable snapshot imported yet.</p>
-    <a href="{{ url_for('finance_import') }}" class="btn" style="margin-top:8px">Import Bills Receivable</a>
+    <span class="text-muted" style="font-size:0.85em">Snapshot: {{ latest_receivable.snapshot_date }}</span>
     {% endif %}
   </div>
+  {% if latest_receivable %}
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1rem;margin-bottom:1rem">
+    <div class="stat-card">
+      <div class="stat-label">Total Outstanding</div>
+      <div class="stat-value">₹{{ latest_receivable.source_total_paise | fmt_inr }}</div>
+    </div>
+    {% for label in ['90+ days','61–90 days','31–60 days','1–30 days','Not due'] %}
+    <div class="stat-card {% if label == '90+ days' and bucket_totals[label] > 0 %}stat-warn{% endif %}">
+      <div class="stat-label">{{ label }}</div>
+      <div class="stat-value" style="font-size:1.05rem">₹{{ bucket_totals[label] | fmt_inr }}</div>
+    </div>
+    {% endfor %}
+  </div>
+  <a href="{{ url_for('finance_outstanding') }}" class="btn btn-primary">View full report</a>
+  {% else %}
+  <p class="text-muted">No Bills Receivable snapshot imported yet. <a href="{{ url_for('finance_import') }}">Import Tally data</a> to get started.</p>
+  {% endif %}
 </div>
 
-<div class="panel" style="margin-top:20px">
-  <h2>About Finance Import</h2>
-  <ul style="margin:0;padding-left:20px;line-height:1.8">
-    <li><strong>Sales Register</strong> — monthly Tally export of sales vouchers. Import one or more months at once.</li>
-    <li><strong>Bills Receivable</strong> — point-in-time outstanding invoice snapshot. Each approved snapshot replaces the previous one as the current view.</li>
-    <li>Files are accepted in OOXML format (.xlsx) even if saved with a .xls extension.</li>
-    <li>All imports require explicit partner approval before data is applied.</li>
-    <li>Duplicate vouchers from re-importing the same month are automatically detected.</li>
-  </ul>
+{# --- Invoiced Sales Trend --- #}
+<div class="panel" style="margin-bottom:1.5rem">
+  <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:1rem">
+    <h2 style="margin:0">Tally Invoiced Sales (last 6 months)</h2>
+    {% if tally_target > 0 %}
+    <span class="text-muted" style="font-size:0.85em">Monthly target: ₹{{ tally_target | fmt_inr }}</span>
+    {% endif %}
+  </div>
+  {% if monthly %}
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:0.75rem">
+    {% for m in monthly %}
+    {% set pct = ((m.total_paise * 100) // tally_target) if tally_target > 0 else 0 %}
+    <div class="stat-card">
+      <div class="stat-label">{{ m.month }}</div>
+      <div class="stat-value" style="font-size:1.05rem">₹{{ m.total_paise | fmt_inr }}</div>
+      <div class="text-muted" style="font-size:0.8em">{{ m.voucher_count }} inv.</div>
+      {% if tally_target > 0 %}
+      <div class="text-muted" style="font-size:0.8em">{{ [pct, 100] | min }}% target</div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="text-muted">No approved Sales Register data yet. <a href="{{ url_for('finance_import') }}">Import Tally data</a></p>
+  {% endif %}
+</div>
+
+{# --- Reconciliation --- #}
+<div class="panel">
+  <h2 style="margin-top:0">Reconciliation</h2>
+  <div style="display:flex;gap:1rem;flex-wrap:wrap">
+    <a href="{{ url_for('finance_reconcile_customers') }}" class="btn {% if pending_fuzzy > 0 %}btn-warn{% endif %}">
+      Customer Matches{% if pending_fuzzy > 0 %} ({{ pending_fuzzy }} pending){% endif %}
+    </a>
+    <a href="{{ url_for('finance_reconcile_invoices') }}" class="btn {% if pending_invoice_matches > 0 %}btn-warn{% endif %}">
+      Invoice Matches{% if pending_invoice_matches > 0 %} ({{ pending_invoice_matches }} unmatched){% endif %}
+    </a>
+  </div>
 </div>
 {% endblock %}

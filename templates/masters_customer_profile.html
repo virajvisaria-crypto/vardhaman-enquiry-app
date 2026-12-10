@@ -84,6 +84,42 @@
   </div>
 </div>
 
+{% if tally_outstanding %}
+<section style="margin-top:24px">
+  <h2>Tally Outstanding
+    {% if tally_snap_date %}<span class="text-muted" style="font-size:0.8em;font-weight:normal"> (snapshot: {{ tally_snap_date }})</span>{% endif %}
+  </h2>
+  <div style="margin-bottom:0.75rem">
+    <strong>Total: ₹{{ tally_outstanding_total_paise | fmt_inr }}</strong>
+  </div>
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>Ref No</th><th>Invoice Date</th><th>Due Date</th>
+        <th style="text-align:right">Pending (₹)</th><th>Overdue Days</th><th>Bucket</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for it in tally_outstanding %}
+    <tr>
+      <td>{{ it.ref_no or '—' }}</td>
+      <td>{{ it.invoice_date or '—' }}</td>
+      <td>{{ it.due_date or '—' }}</td>
+      <td style="text-align:right">{{ it.pending_paise | fmt_inr }}</td>
+      <td style="text-align:right">{{ it.overdue_days if it.overdue_days else '—' }}</td>
+      <td>
+        {% if it.bucket == '90+ days' %}<span class="badge badge-error">{{ it.bucket }}</span>
+        {% elif it.bucket == 'Not due' %}<span class="badge badge-success">{{ it.bucket }}</span>
+        {% else %}<span class="badge badge-warn">{{ it.bucket }}</span>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p style="margin-top:0.5rem"><a href="{{ url_for('finance_outstanding') }}">View full outstanding report</a></p>
+</section>
+{% endif %}
+
 {% if enquiries %}
 <section style="margin-top:24px">
   <h2>Enquiry History</h2>

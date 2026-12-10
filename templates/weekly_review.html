@@ -102,6 +102,22 @@
 {% endif %}
 
 {# Upcoming dispatches #}
+{% if tally_snap_date %}
+<h2 class="sec">Tally Finance Snapshot <span class="sec-note">{{ tally_snap_date }} <a href="{{ url_for('finance_hub') }}">details</a></span></h2>
+<div class="stat-row" style="margin-bottom:1rem">
+  <div class="stat-card {% if tally_overdue_paise > 0 %}stat-warn{% endif %}">
+    <div class="stat-value" style="font-size:1.1rem">₹{{ tally_outstanding_paise | fmt_inr }}</div>
+    <div class="stat-label">Total Outstanding</div>
+  </div>
+  {% if tally_overdue_paise > 0 %}
+  <div class="stat-card stat-warn">
+    <div class="stat-value" style="font-size:1.1rem">₹{{ tally_overdue_paise | fmt_inr }}</div>
+    <div class="stat-label">Overdue</div>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
 {% if upcoming_dispatches %}
 <h2 class="sec">Upcoming Dispatches <span class="sec-note">Next 7 days</span></h2>
 <div class="table-wrap">

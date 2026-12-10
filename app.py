@@ -76,6 +76,8 @@ DEFAULT_SETTINGS = {
     "high_value_enquiry_threshold": "50000",
     "customer_inactivity_days_warn": "60",
     "customer_inactivity_days_alert": "90",
+    # Phase 5B defaults
+    "tally_monthly_target": "0",
 }
 
 
@@ -1005,6 +1007,48 @@ def _migration_026_tally_import_audit(db):
     db.commit()
 
 
+def _migration_027_tally_invoice_matches(db):
+    """Links Tally sales voucher rows to app invoice records."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS tally_invoice_matches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            voucher_id INTEGER NOT NULL REFERENCES tally_sales_vouchers(id),
+            invoice_id INTEGER NOT NULL REFERENCES invoices(id),
+            match_basis TEXT NOT NULL DEFAULT 'manual',
+            matched_by INTEGER REFERENCES users(id),
+            matched_at TEXT NOT NULL,
+            notes TEXT,
+            UNIQUE(voucher_id, invoice_id)
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS idx_tim_voucher ON tally_invoice_matches(voucher_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_tim_invoice ON tally_invoice_matches(invoice_id)")
+    db.commit()
+
+
+def _migration_028_phase5b_settings(db):
+    """Phase 5B: add tally_monthly_target to settings if missing."""
+    existing = {row["key"] for row in db.execute("SELECT key FROM settings")}
+    if "tally_monthly_target" not in existing:
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES ('tally_monthly_target', '0')"
+        )
+    db.commit()
+
+
+def _migration_029_tally_match_suggestions_v2(db):
+    """Phase 5B: add resolved_customer_id column to tally_customer_match_suggestions."""
+    cols = {row["name"] for row in db.execute(
+        "PRAGMA table_info(tally_customer_match_suggestions)"
+    )}
+    if "resolved_customer_id" not in cols:
+        db.execute(
+            "ALTER TABLE tally_customer_match_suggestions "
+            "ADD COLUMN resolved_customer_id INTEGER REFERENCES customers(id)"
+        )
+    db.commit()
+
+
 # Ordered list of (version, name, callable).  Add new migrations here.
 _MIGRATIONS = [
     (1, "audit_log table",   _migration_001_audit_log),
@@ -1036,6 +1080,10 @@ _MIGRATIONS = [
     (24, "tally receivables", _migration_024_tally_receivables),
     (25, "tally customer matches", _migration_025_tally_customer_matches),
     (26, "tally import audit", _migration_026_tally_import_audit),
+    # Phase 5B
+    (27, "tally invoice matches", _migration_027_tally_invoice_matches),
+    (28, "phase5b settings", _migration_028_phase5b_settings),
+    (29, "tally match suggestions v2", _migration_029_tally_match_suggestions_v2),
 ]
 
 
@@ -1440,6 +1488,31 @@ def inr(value):
 
 app.add_template_filter(fdate, "fdate")
 app.add_template_filter(inr, "inr")
+
+
+def fmt_inr(paise):
+    """Format an integer paise value as Indian rupees with Indian number grouping.
+    E.g. 1234567800 paise -> '1,23,45,678' (no paise shown; always whole rupees).
+    """
+    if paise is None:
+        return "0"
+    rupees = int(paise) // 100
+    sign = "-" if rupees < 0 else ""
+    rupees = abs(rupees)
+    s = str(rupees)
+    if len(s) <= 3:
+        return sign + s
+    head, tail = s[:-3], s[-3:]
+    parts = []
+    while len(head) > 2:
+        parts.insert(0, head[-2:])
+        head = head[:-2]
+    if head:
+        parts.insert(0, head)
+    return sign + ",".join(parts) + "," + tail
+
+
+app.add_template_filter(fmt_inr, "fmt_inr")
 
 
 def _to_float(value, default=0.0):
@@ -3924,6 +3997,28 @@ def enquiry_confirm_order(eid):
             log_audit("enquiry_confirm_order", "enquiry", eid,
                       new_values={"payment_terms": payment_terms})
             flash("Order confirmed.", "success")
+            # Overdue warning: check if this customer has outstanding Tally receivables
+            if enquiry["customer_id"]:
+                snap_row = db.execute(
+                    "SELECT id, snapshot_date FROM tally_receivable_snapshots "
+                    "WHERE is_current=1 LIMIT 1"
+                ).fetchone()
+                if snap_row:
+                    overdue_total = db.execute(
+                        """SELECT SUM(tri.pending_paise) AS total
+                           FROM tally_receivable_items tri
+                           WHERE tri.snapshot_id=? AND tri.customer_id=?
+                             AND tri.due_date < ?""",
+                        (snap_row["id"], enquiry["customer_id"], snap_row["snapshot_date"])
+                    ).fetchone()
+                    if overdue_total and overdue_total["total"]:
+                        rupees = int(overdue_total["total"]) // 100
+                        flash(
+                            f"Note: This customer has ₹{rupees:,} in overdue payments "
+                            f"(as of {snap_row['snapshot_date']}). "
+                            "Consider confirming payment before dispatch.",
+                            "warning",
+                        )
         if skipped_any:
             flash("Some items were already confirmed and were skipped.", "info")
         if not confirmed_any and not skipped_any:
@@ -4793,6 +4888,41 @@ def dashboard():
            ORDER BY MAX(i.confirmed_date) DESC LIMIT 5"""
     ).fetchall()
 
+    # Tally finance summary (admin only — gracefully absent for non-admins)
+    tally_outstanding_paise = 0
+    tally_overdue_paise = 0
+    tally_snap_date = None
+    pending_finance_batches = 0
+    tally_this_month_paise = 0
+    tally_monthly = []
+    is_admin = session.get("is_admin", False)
+    if is_admin:
+        db2 = get_db()
+        snap_row = db2.execute(
+            "SELECT id, snapshot_date FROM tally_receivable_snapshots WHERE is_current=1 LIMIT 1"
+        ).fetchone()
+        if snap_row:
+            tally_snap_date = snap_row["snapshot_date"]
+            totals = db2.execute(
+                """SELECT SUM(tri.pending_paise) AS total,
+                          SUM(CASE WHEN tri.due_date < trs.snapshot_date
+                                   THEN tri.pending_paise ELSE 0 END) AS overdue
+                   FROM tally_receivable_items tri
+                   JOIN tally_receivable_snapshots trs ON trs.id = tri.snapshot_id
+                   WHERE tri.snapshot_id = ?""",
+                (snap_row["id"],)
+            ).fetchone()
+            tally_outstanding_paise = totals["total"] or 0
+            tally_overdue_paise = totals["overdue"] or 0
+        pending_finance_batches = db2.execute(
+            "SELECT COUNT(*) FROM tally_import_batches WHERE status='pending'"
+        ).fetchone()[0]
+        tally_monthly = _tally_monthly_summary(db2, months=3)
+        this_month = today.strftime("%Y-%m")
+        tally_this_month_paise = sum(
+            m["total_paise"] for m in tally_monthly if m["month"] == this_month
+        )
+
     return render_template(
         "dashboard.html",
         priority_actions=priority_actions,
@@ -4805,6 +4935,13 @@ def dashboard():
         followups_today=followups_today,
         followups_today_total=followups_today_total,
         recent_confirmed=recent_confirmed,
+        tally_outstanding_paise=tally_outstanding_paise,
+        tally_overdue_paise=tally_overdue_paise,
+        tally_snap_date=tally_snap_date,
+        pending_finance_batches=pending_finance_batches,
+        tally_this_month_paise=tally_this_month_paise,
+        tally_monthly=tally_monthly,
+        is_admin=is_admin,
     )
 
 
@@ -5131,6 +5268,28 @@ def weekly_review():
 
     priority_actions = _get_priority_actions(db, settings)
 
+    # Tally finance snapshot for weekly review (admin only)
+    tally_outstanding_paise = 0
+    tally_overdue_paise = 0
+    tally_snap_date = None
+    if session.get("is_admin", False):
+        snap_row = db.execute(
+            "SELECT id, snapshot_date FROM tally_receivable_snapshots WHERE is_current=1 LIMIT 1"
+        ).fetchone()
+        if snap_row:
+            tally_snap_date = snap_row["snapshot_date"]
+            totals = db.execute(
+                """SELECT SUM(tri.pending_paise) AS total,
+                          SUM(CASE WHEN tri.due_date < trs.snapshot_date
+                                   THEN tri.pending_paise ELSE 0 END) AS overdue
+                   FROM tally_receivable_items tri
+                   JOIN tally_receivable_snapshots trs ON trs.id = tri.snapshot_id
+                   WHERE tri.snapshot_id = ?""",
+                (snap_row["id"],)
+            ).fetchone()
+            tally_outstanding_paise = totals["total"] or 0
+            tally_overdue_paise = totals["overdue"] or 0
+
     return render_template(
         "weekly_review.html",
         monday=monday, sunday=sunday,
@@ -5141,6 +5300,9 @@ def weekly_review():
         lost_this_week=lost_this_week,
         upcoming_dispatches=upcoming_dispatches,
         priority_actions=priority_actions[:5],
+        tally_outstanding_paise=tally_outstanding_paise,
+        tally_overdue_paise=tally_overdue_paise,
+        tally_snap_date=tally_snap_date,
     )
 
 
@@ -5296,6 +5458,29 @@ def masters_customer_profile(cid):
         except ValueError:
             pass
 
+    # Tally outstanding for this customer (from current snapshot)
+    tally_outstanding = []
+    tally_outstanding_total_paise = 0
+    snap_row = db.execute(
+        "SELECT id, snapshot_date FROM tally_receivable_snapshots WHERE is_current=1 LIMIT 1"
+    ).fetchone()
+    if snap_row:
+        snap_items = db.execute(
+            "SELECT * FROM tally_receivable_items WHERE snapshot_id=? AND customer_id=?",
+            (snap_row["id"], cid)
+        ).fetchall()
+        for it in snap_items:
+            od = _calc_overdue_days(it["due_date"], snap_row["snapshot_date"])
+            tally_outstanding.append({
+                "ref_no": it["ref_no"],
+                "invoice_date": it["invoice_date"],
+                "due_date": it["due_date"],
+                "pending_paise": it["pending_paise"],
+                "overdue_days": od,
+                "bucket": _ageing_bucket(od),
+            })
+            tally_outstanding_total_paise += it["pending_paise"] or 0
+
     industries = db.execute("SELECT * FROM industries WHERE is_active=1 ORDER BY name").fetchall()
     return render_template(
         "masters_customer_profile.html",
@@ -5305,6 +5490,9 @@ def masters_customer_profile(cid):
         last_enquiry=last_enquiry, last_order=last_order,
         products_purchased=products_purchased, repeat_count=repeat_count,
         reactivation=reactivation,
+        tally_outstanding=tally_outstanding,
+        tally_outstanding_total_paise=tally_outstanding_total_paise,
+        tally_snap_date=snap_row["snapshot_date"] if snap_row else None,
     )
 
 
@@ -5576,6 +5764,7 @@ FINANCE_UPLOAD_DIR = os.environ.get(
 )
 FINANCE_MAX_FILE_SIZE = 10 * 1024 * 1024   # 10 MB per file
 FINANCE_MAX_FILES_PER_UPLOAD = 12           # up to 12 monthly files at once
+FINANCE_MAX_ROWS = 50_000                   # safety cap on parsed rows per file
 
 _OOXML_MAGIC = b"PK\x03\x04"               # ZIP/OOXML magic bytes
 _EXCEL_DATE_EPOCH = date(1899, 12, 31)      # serial 1 == 1900-01-01
@@ -5734,6 +5923,7 @@ def _parse_sales_register(raw_bytes):
         calc_total_paise = 0
         source_total_found = False
         blank_run = 0
+        row_count = 0
 
         for row in ws.iter_rows(min_row=11, values_only=True):
             if all(c is None for c in (row[:6] if len(row) >= 6 else row)):
@@ -5794,6 +5984,13 @@ def _parse_sales_register(raw_bytes):
                 "financial_year": fy,
                 "identity_hash": identity_hash,
             })
+            row_count += 1
+            if row_count >= FINANCE_MAX_ROWS:
+                result["warnings"].append(
+                    f"Row limit reached ({FINANCE_MAX_ROWS:,}). "
+                    "File may be truncated — split into smaller exports."
+                )
+                break
 
         wb.close()
         result["vouchers"] = vouchers
@@ -5868,6 +6065,7 @@ def _parse_bills_receivable(raw_bytes):
         calc_total_paise = 0
         source_total_found = False
         blank_run = 0
+        row_count = 0
 
         for row in ws.iter_rows(min_row=12, values_only=True):
             if all(c is None for c in (row[:6] if len(row) >= 6 else row)):
@@ -5927,6 +6125,13 @@ def _parse_bills_receivable(raw_bytes):
                 "overdue_days": overdue_days,
                 "financial_year": fy,
             })
+            row_count += 1
+            if row_count >= FINANCE_MAX_ROWS:
+                result["warnings"].append(
+                    f"Row limit reached ({FINANCE_MAX_ROWS:,}). "
+                    "File may be truncated — split into smaller exports."
+                )
+                break
 
         wb.close()
         result["items"] = items
@@ -5993,7 +6198,12 @@ def _match_tally_customer(tally_name, db):
 
 
 def _run_tally_customer_matching(batch_id, report_type, db):
-    """Fill customer_id / match_confidence for all rows in a pending batch."""
+    """Fill customer_id / match_confidence for all rows in a pending batch.
+
+    Exact and alias matches are applied directly (customer_id set on the row).
+    Fuzzy matches are recorded in tally_customer_match_suggestions only;
+    the row's customer_id is left NULL so uncertain matches never affect totals.
+    """
     ts = now_str()
     if report_type == "sales_register":
         rows = db.execute(
@@ -6003,10 +6213,26 @@ def _run_tally_customer_matching(batch_id, report_type, db):
         ).fetchall()
         for row in rows:
             cid, conf = _match_tally_customer(row["customer_name_raw"], db)
-            db.execute(
-                "UPDATE tally_sales_vouchers SET customer_id=?, match_confidence=? WHERE id=?",
-                (cid, conf, row["id"])
-            )
+            if conf == "fuzzy":
+                # Record suggestion; leave customer_id NULL
+                db.execute(
+                    """INSERT OR IGNORE INTO tally_customer_match_suggestions
+                       (tally_name_raw, tally_name_normalized, suggested_customer_id,
+                        confidence, similarity_score, status, created_at)
+                       VALUES (?,?,?,?,?,?,?)""",
+                    (row["customer_name_raw"],
+                     _normalize_name(row["customer_name_raw"]), cid,
+                     "fuzzy", 0.80, "pending", ts)
+                )
+                db.execute(
+                    "UPDATE tally_sales_vouchers SET match_confidence='fuzzy' WHERE id=?",
+                    (row["id"],)
+                )
+            else:
+                db.execute(
+                    "UPDATE tally_sales_vouchers SET customer_id=?, match_confidence=? WHERE id=?",
+                    (cid, conf, row["id"])
+                )
     else:
         snap = db.execute(
             "SELECT id FROM tally_receivable_snapshots WHERE batch_id=?", (batch_id,)
@@ -6019,11 +6245,26 @@ def _run_tally_customer_matching(batch_id, report_type, db):
             ).fetchall()
             for row in rows:
                 cid, conf = _match_tally_customer(row["customer_name_raw"], db)
-                db.execute(
-                    "UPDATE tally_receivable_items "
-                    "SET customer_id=?, match_confidence=? WHERE id=?",
-                    (cid, conf, row["id"])
-                )
+                if conf == "fuzzy":
+                    db.execute(
+                        """INSERT OR IGNORE INTO tally_customer_match_suggestions
+                           (tally_name_raw, tally_name_normalized, suggested_customer_id,
+                            confidence, similarity_score, status, created_at)
+                           VALUES (?,?,?,?,?,?,?)""",
+                        (row["customer_name_raw"],
+                         _normalize_name(row["customer_name_raw"]), cid,
+                         "fuzzy", 0.80, "pending", ts)
+                    )
+                    db.execute(
+                        "UPDATE tally_receivable_items SET match_confidence='fuzzy' WHERE id=?",
+                        (row["id"],)
+                    )
+                else:
+                    db.execute(
+                        "UPDATE tally_receivable_items "
+                        "SET customer_id=?, match_confidence=? WHERE id=?",
+                        (cid, conf, row["id"])
+                    )
     db.commit()
 
 
@@ -6087,7 +6328,89 @@ def _check_sales_duplicate_vouchers(batch_id, db):
 
 
 # ---------------------------------------------------------------------------
-# Phase 5A: Finance Routes
+# Phase 5A/5B: Finance helper functions
+# ---------------------------------------------------------------------------
+
+def _fmt_paise(paise):
+    """Return integer paise as a rupee string with Indian grouping (no paise shown)."""
+    if paise is None:
+        return "0"
+    rupees = int(paise) // 100
+    sign = "-" if rupees < 0 else ""
+    r = abs(rupees)
+    s = str(r)
+    if len(s) <= 3:
+        return sign + s
+    head, tail = s[:-3], s[-3:]
+    parts = []
+    while len(head) > 2:
+        parts.insert(0, head[-2:])
+        head = head[:-2]
+    if head:
+        parts.insert(0, head)
+    return sign + ",".join(parts) + "," + tail
+
+
+def _calc_overdue_days(due_date_str, snapshot_date_str):
+    """Return max(0, snapshot_date - due_date) in days. Returns 0 on bad input."""
+    try:
+        due = date.fromisoformat(str(due_date_str)[:10])
+        snap = date.fromisoformat(str(snapshot_date_str)[:10])
+        return max(0, (snap - due).days)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _ageing_bucket(overdue_days):
+    """Return a bucket label for display in the outstanding report."""
+    if overdue_days is None or overdue_days <= 0:
+        return "Not due"
+    if overdue_days <= 30:
+        return "1–30 days"
+    if overdue_days <= 60:
+        return "31–60 days"
+    if overdue_days <= 90:
+        return "61–90 days"
+    return "90+ days"
+
+
+def _sanitise_xlsx_cell(val):
+    """Prevent formula injection in XLSX exports.
+
+    Strings starting with =, +, -, or @ are prefixed with a single quote
+    so Excel treats them as literal text. Numeric types pass through unchanged.
+    """
+    if isinstance(val, (int, float)):
+        return val
+    s = str(val) if val is not None else ""
+    if s and s[0] in ("=", "+", "-", "@"):
+        return "'" + s
+    return s
+
+
+def _tally_monthly_summary(db, months=6):
+    """Return approved sales totals grouped by calendar month, latest first.
+
+    Result: list of dicts with keys month (YYYY-MM), total_paise, voucher_count.
+    Only approved, non-duplicate vouchers counted.
+    """
+    rows = db.execute(
+        """SELECT substr(tsv.voucher_date, 1, 7) AS month,
+                  SUM(tsv.credit_paise) AS total_paise,
+                  COUNT(*) AS voucher_count
+           FROM tally_sales_vouchers tsv
+           JOIN tally_import_batches tib ON tib.id = tsv.batch_id
+           WHERE tib.status = 'approved' AND tsv.is_duplicate = 0
+           GROUP BY month
+           ORDER BY month DESC
+           LIMIT ?""",
+        (months,)
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Phase 5A/5B: Finance Routes
 # ---------------------------------------------------------------------------
 
 @app.route("/finance")
@@ -6095,29 +6418,80 @@ def _check_sales_duplicate_vouchers(batch_id, db):
 @admin_required
 def finance_hub():
     db = get_db()
+    settings = get_settings()
+
+    # Pending batch count (action needed)
     pending_batches = db.execute(
         "SELECT COUNT(*) FROM tally_import_batches WHERE status='pending'"
     ).fetchone()[0]
-    approved_batches = db.execute(
-        "SELECT COUNT(*) FROM tally_import_batches WHERE status='approved'"
-    ).fetchone()[0]
+
+    # Current receivables snapshot
     latest_receivable = db.execute(
         """SELECT trs.snapshot_date,
                   trs.source_total_paise,
-                  trs.calc_total_paise,
-                  COUNT(tri.id) AS item_count
+                  COUNT(tri.id) AS item_count,
+                  SUM(CASE WHEN tri.due_date IS NOT NULL
+                           AND trs.snapshot_date > tri.due_date THEN tri.pending_paise ELSE 0 END
+                  ) AS overdue_paise
            FROM tally_receivable_snapshots trs
            LEFT JOIN tally_receivable_items tri ON tri.snapshot_id = trs.id
            WHERE trs.is_current = 1
            GROUP BY trs.id
-           ORDER BY trs.snapshot_date DESC
            LIMIT 1"""
     ).fetchone()
+
+    # Monthly sales totals (last 6 months)
+    monthly = _tally_monthly_summary(db, months=6)
+
+    # This month's Tally invoiced total
+    today = today_ist()
+    this_month = today.strftime("%Y-%m")
+    tally_this_month = sum(
+        m["total_paise"] for m in monthly if m["month"] == this_month
+    )
+    tally_target = int(_to_float(settings.get("tally_monthly_target", "0"), 0)) * 100
+
+    # Outstanding age buckets from current snapshot
+    bucket_totals = {"Not due": 0, "1–30 days": 0, "31–60 days": 0,
+                     "61–90 days": 0, "90+ days": 0}
+    if latest_receivable and latest_receivable["snapshot_date"]:
+        snap_date = latest_receivable["snapshot_date"]
+        items = db.execute(
+            """SELECT tri.pending_paise, tri.due_date
+               FROM tally_receivable_items tri
+               JOIN tally_receivable_snapshots trs ON trs.id = tri.snapshot_id
+               WHERE trs.is_current = 1"""
+        ).fetchall()
+        for it in items:
+            od = _calc_overdue_days(it["due_date"], snap_date)
+            bkt = _ageing_bucket(od)
+            bucket_totals[bkt] = bucket_totals.get(bkt, 0) + (it["pending_paise"] or 0)
+
+    # Pending fuzzy matches needing review
+    pending_fuzzy = db.execute(
+        "SELECT COUNT(*) FROM tally_customer_match_suggestions WHERE status='pending'"
+    ).fetchone()[0]
+
+    # Pending invoice reconciliation (vouchers in approved batches with no match)
+    pending_invoice_matches = db.execute(
+        """SELECT COUNT(*) FROM tally_sales_vouchers tsv
+           JOIN tally_import_batches tib ON tib.id = tsv.batch_id
+           WHERE tib.status = 'approved' AND tsv.is_duplicate = 0
+             AND NOT EXISTS (
+                 SELECT 1 FROM tally_invoice_matches tim WHERE tim.voucher_id = tsv.id
+             )"""
+    ).fetchone()[0]
+
     return render_template(
         "finance_hub.html",
         pending_batches=pending_batches,
-        approved_batches=approved_batches,
         latest_receivable=latest_receivable,
+        monthly=monthly,
+        tally_this_month=tally_this_month,
+        tally_target=tally_target,
+        bucket_totals=bucket_totals,
+        pending_fuzzy=pending_fuzzy,
+        pending_invoice_matches=pending_invoice_matches,
     )
 
 
@@ -6399,19 +6773,47 @@ def finance_batch_approve(bid):
             (user["id"], ts, bid),
         )
 
-        # Bills receivable: set this as the current snapshot; unset all prior current
+        # Bills receivable: determine current snapshot by latest snapshot_date
+        # among all approved snapshots, not by approval order.
         if batch["report_type"] == "bills_receivable":
             snap = db.execute(
-                "SELECT id FROM tally_receivable_snapshots WHERE batch_id=?", (bid,)
+                "SELECT id, snapshot_date FROM tally_receivable_snapshots WHERE batch_id=?",
+                (bid,)
             ).fetchone()
             if snap:
-                db.execute(
-                    "UPDATE tally_receivable_snapshots SET is_current=0 WHERE is_current=1"
-                )
-                db.execute(
-                    "UPDATE tally_receivable_snapshots SET is_current=1 WHERE id=?",
-                    (snap["id"],)
-                )
+                # Conflict check: another approved batch already has this snapshot_date
+                conflict = db.execute(
+                    """SELECT tib.id FROM tally_receivable_snapshots trs
+                       JOIN tally_import_batches tib ON tib.id = trs.batch_id
+                       WHERE trs.snapshot_date = ? AND tib.status = 'approved' AND tib.id != ?""",
+                    (snap["snapshot_date"], bid)
+                ).fetchone()
+                if conflict:
+                    db.rollback()
+                    flash(
+                        f"Another approved batch (#{conflict['id']}) already covers "
+                        f"snapshot date {snap['snapshot_date']}. "
+                        "Reject the duplicate before approving this one.",
+                        "error",
+                    )
+                    return redirect(url_for("finance_batch_preview", bid=bid))
+
+                # Unset all current; then set current on the snapshot with the
+                # latest snapshot_date among all approved snapshots including this one.
+                db.execute("UPDATE tally_receivable_snapshots SET is_current=0")
+                latest = db.execute(
+                    """SELECT trs.id FROM tally_receivable_snapshots trs
+                       JOIN tally_import_batches tib ON tib.id = trs.batch_id
+                       WHERE tib.status = 'approved' OR tib.id = ?
+                       ORDER BY trs.snapshot_date DESC
+                       LIMIT 1""",
+                    (bid,)
+                ).fetchone()
+                if latest:
+                    db.execute(
+                        "UPDATE tally_receivable_snapshots SET is_current=1 WHERE id=?",
+                        (latest["id"],)
+                    )
 
         db.execute(
             """INSERT INTO tally_import_audit
@@ -6487,6 +6889,344 @@ def finance_batches_list():
            ORDER BY tib.submitted_at DESC"""
     ).fetchall()
     return render_template("finance_batches.html", batches=batches)
+
+
+# ---------------------------------------------------------------------------
+# Phase 5B: Outstanding Payments
+# ---------------------------------------------------------------------------
+
+@app.route("/finance/outstanding")
+@login_required
+@admin_required
+def finance_outstanding():
+    db = get_db()
+
+    snapshot = db.execute(
+        """SELECT trs.*, tib.submitted_at, tib.approved_at
+           FROM tally_receivable_snapshots trs
+           JOIN tally_import_batches tib ON tib.id = trs.batch_id
+           WHERE trs.is_current = 1 LIMIT 1"""
+    ).fetchone()
+
+    items = []
+    bucket_totals = {"Not due": 0, "1–30 days": 0, "31–60 days": 0,
+                     "61–90 days": 0, "90+ days": 0}
+    grand_total_paise = 0
+
+    if snapshot:
+        snap_date = snapshot["snapshot_date"]
+        raw_items = db.execute(
+            """SELECT tri.*, c.company_name AS matched_company
+               FROM tally_receivable_items tri
+               LEFT JOIN customers c ON c.id = tri.customer_id
+               WHERE tri.snapshot_id = ?
+               ORDER BY tri.due_date ASC NULLS LAST, tri.pending_paise DESC""",
+            (snapshot["id"],)
+        ).fetchall()
+
+        for it in raw_items:
+            od = _calc_overdue_days(it["due_date"], snap_date)
+            bkt = _ageing_bucket(od)
+            bucket_totals[bkt] = bucket_totals.get(bkt, 0) + (it["pending_paise"] or 0)
+            grand_total_paise += it["pending_paise"] or 0
+            items.append({
+                "id": it["id"],
+                "customer_name_raw": it["customer_name_raw"],
+                "matched_company": it["matched_company"],
+                "ref_no": it["ref_no"],
+                "invoice_date": it["invoice_date"],
+                "due_date": it["due_date"],
+                "pending_paise": it["pending_paise"],
+                "overdue_days": od,
+                "bucket": bkt,
+            })
+
+    bucket_order = ["Not due", "1–30 days", "31–60 days", "61–90 days", "90+ days"]
+
+    return render_template(
+        "finance_outstanding.html",
+        snapshot=snapshot,
+        items=items,
+        bucket_totals=bucket_totals,
+        bucket_order=bucket_order,
+        grand_total_paise=grand_total_paise,
+    )
+
+
+@app.route("/finance/outstanding/download", methods=["POST"])
+@login_required
+@admin_required
+def finance_outstanding_download():
+    """Generate and serve an XLSX file of the current outstanding report."""
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    db = get_db()
+
+    snapshot = db.execute(
+        "SELECT * FROM tally_receivable_snapshots WHERE is_current=1 LIMIT 1"
+    ).fetchone()
+    if not snapshot:
+        flash("No current receivables snapshot available.", "error")
+        return redirect(url_for("finance_outstanding"))
+
+    snap_date = snapshot["snapshot_date"]
+    raw_items = db.execute(
+        """SELECT tri.*, c.company_name AS matched_company
+           FROM tally_receivable_items tri
+           LEFT JOIN customers c ON c.id = tri.customer_id
+           WHERE tri.snapshot_id = ?
+           ORDER BY tri.due_date ASC""",
+        (snapshot["id"],)
+    ).fetchall()
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Outstanding"
+
+    header_font = Font(bold=True)
+    header_fill = PatternFill("solid", fgColor="DDEEFF")
+    headers = [
+        "Customer (Tally)", "Matched Customer", "Ref No",
+        "Invoice Date", "Due Date", "Pending (₹)",
+        "Overdue Days", "Bucket",
+    ]
+    ws.append(headers)
+    for cell in ws[1]:
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = Alignment(horizontal="center")
+
+    for it in raw_items:
+        od = _calc_overdue_days(it["due_date"], snap_date)
+        bkt = _ageing_bucket(od)
+        rupees = int(it["pending_paise"] or 0) // 100
+        ws.append([
+            _sanitise_xlsx_cell(it["customer_name_raw"]),
+            _sanitise_xlsx_cell(it["matched_company"] or ""),
+            _sanitise_xlsx_cell(it["ref_no"]),
+            _sanitise_xlsx_cell(it["invoice_date"] or ""),
+            _sanitise_xlsx_cell(it["due_date"] or ""),
+            rupees,  # numeric
+            od,       # numeric
+            _sanitise_xlsx_cell(bkt),
+        ])
+
+    # Auto-width (best-effort)
+    for col in ws.columns:
+        max_len = max((len(str(c.value or "")) for c in col), default=8)
+        ws.column_dimensions[col[0].column_letter].width = min(max_len + 2, 40)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    filename = f"outstanding_{snap_date}.xlsx"
+    return Response(
+        buf.getvalue(),
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 5B: Customer Reconciliation
+# ---------------------------------------------------------------------------
+
+@app.route("/finance/reconcile/customers")
+@login_required
+@admin_required
+def finance_reconcile_customers():
+    db = get_db()
+    suggestions = db.execute(
+        """SELECT tcms.*,
+                  c.company_name AS suggested_name
+           FROM tally_customer_match_suggestions tcms
+           LEFT JOIN customers c ON c.id = tcms.suggested_customer_id
+           WHERE tcms.status = 'pending'
+           ORDER BY tcms.created_at DESC
+           LIMIT 100"""
+    ).fetchall()
+    all_customers = db.execute(
+        "SELECT id, company_name FROM customers WHERE is_active=1 ORDER BY company_name"
+    ).fetchall()
+    return render_template(
+        "finance_reconcile_customers.html",
+        suggestions=suggestions,
+        all_customers=all_customers,
+    )
+
+
+@app.route("/finance/reconcile/customers/<int:sid>/approve", methods=["POST"])
+@login_required
+@admin_required
+def finance_reconcile_customer_approve(sid):
+    """Approve a fuzzy customer match suggestion and apply it to unmatched rows."""
+    db = get_db()
+    suggestion = db.execute(
+        "SELECT * FROM tally_customer_match_suggestions WHERE id=?", (sid,)
+    ).fetchone()
+    if not suggestion or suggestion["status"] != "pending":
+        flash("Suggestion not found or already resolved.", "error")
+        return redirect(url_for("finance_reconcile_customers"))
+
+    # Allow override customer from form
+    customer_id = request.form.get("customer_id", "").strip()
+    try:
+        customer_id = int(customer_id) if customer_id else suggestion["suggested_customer_id"]
+    except ValueError:
+        flash("Invalid customer ID.", "error")
+        return redirect(url_for("finance_reconcile_customers"))
+
+    user = get_current_user()
+    ts = now_str()
+    norm = suggestion["tally_name_normalized"]
+
+    # Apply to all unmatched sales vouchers with matching normalised name
+    db.execute(
+        """UPDATE tally_sales_vouchers
+           SET customer_id=?, match_confidence='fuzzy_approved'
+           WHERE customer_id IS NULL
+             AND match_confidence IN ('fuzzy', 'none')
+             AND lower(trim(customer_name_raw)) LIKE ?""",
+        (customer_id, "%" + norm[:20] + "%")
+    )
+    # Apply to all unmatched receivable items
+    db.execute(
+        """UPDATE tally_receivable_items
+           SET customer_id=?, match_confidence='fuzzy_approved'
+           WHERE customer_id IS NULL
+             AND match_confidence IN ('fuzzy', 'none')
+             AND lower(trim(customer_name_raw)) LIKE ?""",
+        (customer_id, "%" + norm[:20] + "%")
+    )
+
+    db.execute(
+        """UPDATE tally_customer_match_suggestions
+           SET status='approved', resolved_customer_id=?, reviewed_at=?, reviewed_by=?
+           WHERE id=?""",
+        (customer_id, ts, user["id"], sid)
+    )
+    db.commit()
+    log_audit("fuzzy_match_approve", "tally_customer_match_suggestions", sid,
+              old_values={"status": "pending"},
+              new_values={"status": "approved", "customer_id": customer_id})
+    flash("Customer match approved and applied.", "success")
+    return redirect(url_for("finance_reconcile_customers"))
+
+
+@app.route("/finance/reconcile/customers/<int:sid>/reject", methods=["POST"])
+@login_required
+@admin_required
+def finance_reconcile_customer_reject(sid):
+    db = get_db()
+    suggestion = db.execute(
+        "SELECT * FROM tally_customer_match_suggestions WHERE id=?", (sid,)
+    ).fetchone()
+    if not suggestion or suggestion["status"] != "pending":
+        flash("Suggestion not found or already resolved.", "error")
+        return redirect(url_for("finance_reconcile_customers"))
+
+    user = get_current_user()
+    ts = now_str()
+    db.execute(
+        """UPDATE tally_customer_match_suggestions
+           SET status='rejected', reviewed_at=?, reviewed_by=?
+           WHERE id=?""",
+        (ts, user["id"], sid)
+    )
+    db.commit()
+    flash("Customer match suggestion rejected.", "success")
+    return redirect(url_for("finance_reconcile_customers"))
+
+
+# ---------------------------------------------------------------------------
+# Phase 5B: Invoice Reconciliation
+# ---------------------------------------------------------------------------
+
+@app.route("/finance/reconcile/invoices")
+@login_required
+@admin_required
+def finance_reconcile_invoices():
+    db = get_db()
+
+    # Approved, non-duplicate vouchers without an invoice match
+    unmatched = db.execute(
+        """SELECT tsv.id, tsv.voucher_date, tsv.voucher_no, tsv.voucher_type,
+                  tsv.customer_name_raw, tsv.credit_paise, tsv.match_confidence,
+                  c.company_name AS matched_company,
+                  tib.financial_year
+           FROM tally_sales_vouchers tsv
+           JOIN tally_import_batches tib ON tib.id = tsv.batch_id
+           LEFT JOIN customers c ON c.id = tsv.customer_id
+           WHERE tib.status = 'approved' AND tsv.is_duplicate = 0
+             AND NOT EXISTS (
+                 SELECT 1 FROM tally_invoice_matches tim WHERE tim.voucher_id = tsv.id
+             )
+           ORDER BY tsv.voucher_date DESC
+           LIMIT 200"""
+    ).fetchall()
+
+    # Already matched pairs
+    matched = db.execute(
+        """SELECT tim.*, tsv.voucher_no, tsv.voucher_date, tsv.credit_paise,
+                  tsv.customer_name_raw,
+                  inv.invoice_number, inv.invoice_date AS inv_date,
+                  inv.invoice_amount,
+                  mu.name AS matched_by_name
+           FROM tally_invoice_matches tim
+           JOIN tally_sales_vouchers tsv ON tsv.id = tim.voucher_id
+           JOIN invoices inv ON inv.id = tim.invoice_id
+           LEFT JOIN users mu ON mu.id = tim.matched_by
+           ORDER BY tim.matched_at DESC
+           LIMIT 100"""
+    ).fetchall()
+
+    return render_template(
+        "finance_reconcile_invoices.html",
+        unmatched=unmatched,
+        matched=matched,
+    )
+
+
+@app.route("/finance/reconcile/invoices/match", methods=["POST"])
+@login_required
+@admin_required
+def finance_reconcile_invoice_match():
+    """Manually link a Tally voucher to an app invoice."""
+    db = get_db()
+    voucher_id = request.form.get("voucher_id", "").strip()
+    invoice_number = request.form.get("invoice_number", "").strip()
+    notes = request.form.get("notes", "").strip()
+
+    try:
+        voucher_id = int(voucher_id)
+    except (ValueError, TypeError):
+        flash("Invalid voucher.", "error")
+        return redirect(url_for("finance_reconcile_invoices"))
+
+    invoice = db.execute(
+        "SELECT id FROM invoices WHERE invoice_number=?", (invoice_number,)
+    ).fetchone()
+    if not invoice:
+        flash(f"Invoice '{invoice_number}' not found.", "error")
+        return redirect(url_for("finance_reconcile_invoices"))
+
+    user = get_current_user()
+    ts = now_str()
+    try:
+        db.execute(
+            """INSERT INTO tally_invoice_matches
+               (voucher_id, invoice_id, match_basis, matched_by, matched_at, notes)
+               VALUES (?,?,?,?,?,?)""",
+            (voucher_id, invoice["id"], "manual", user["id"], ts, notes or None)
+        )
+        db.commit()
+        flash("Invoice match recorded.", "success")
+    except Exception as exc:
+        db.rollback()
+        flash(f"Match failed: {exc}", "error")
+
+    return redirect(url_for("finance_reconcile_invoices"))
 
 
 # ---------------------------------------------------------------------------

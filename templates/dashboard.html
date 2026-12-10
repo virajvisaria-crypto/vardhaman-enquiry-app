@@ -69,6 +69,34 @@
 <p class="empty-state">No follow-ups due today.</p>
 {% endif %}
 
+{# Tally Finance Block (admin only) #}
+{% if is_admin and (tally_outstanding_paise > 0 or tally_snap_date or pending_finance_batches > 0) %}
+<h2 class="sec">Finance <span class="text-muted" style="font-size:0.75em;font-weight:normal"><a href="{{ url_for('finance_hub') }}">view all</a></span></h2>
+<div class="stat-row" style="margin-bottom:1rem">
+  {% if tally_snap_date %}
+  <div class="stat-card {% if tally_overdue_paise > 0 %}stat-warn{% endif %}">
+    <div class="stat-value" style="font-size:1.1rem">₹{{ tally_outstanding_paise | fmt_inr }}</div>
+    <div class="stat-label">Outstanding ({{ tally_snap_date }})</div>
+    {% if tally_overdue_paise > 0 %}
+    <div class="text-muted" style="font-size:0.8em">₹{{ tally_overdue_paise | fmt_inr }} overdue</div>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if tally_this_month_paise > 0 %}
+  <div class="stat-card">
+    <div class="stat-value" style="font-size:1.1rem">₹{{ tally_this_month_paise | fmt_inr }}</div>
+    <div class="stat-label">Tally invoiced this month</div>
+  </div>
+  {% endif %}
+  {% if pending_finance_batches > 0 %}
+  <div class="stat-card stat-warn">
+    <div class="stat-value">{{ pending_finance_batches }}</div>
+    <div class="stat-label">Finance batches pending</div>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
 {# Recent Confirmed Orders #}
 <h2 class="sec">Recent Confirmed Orders</h2>
 {% if recent_confirmed %}

@@ -633,3 +633,110 @@ Total:   289 passed, 0 failed
 - Commission calculation not yet implemented
 - Finance hub does not yet show monthly sales totals from approved batches (read path)
 - Bills Receivable detail view (drill into current snapshot) not yet implemented
+
+---
+
+## Phase 5B — Finance Dashboard, Outstanding Reports and Reconciliation  (COMPLETED 2026-12-10)
+
+### Completed tasks
+
+**A. Phase 5A gap fixes**
+- [x] `_run_tally_customer_matching()` rewritten: fuzzy matches (< exact/alias) now go to `tally_customer_match_suggestions` with `status='pending'` and leave `customer_id=NULL` on the voucher row; only exact/alias matches auto-apply `customer_id`
+- [x] `finance_batch_approve()`: added conflict check — two approved batches with the same `snapshot_date` are now blocked; fixed `is_current` logic to use MAX(`snapshot_date`) across all approved batches (not insertion/approval order)
+- [x] Parser row limits: `FINANCE_MAX_ROWS = 50_000` constant; `_parse_sales_register()` and `_parse_bills_receivable()` break with a warning row when limit is reached
+- [x] Migration 029 — `tally_customer_match_suggestions.resolved_customer_id` column added via ALTER TABLE
+
+**B. New migrations**
+- [x] Migration 027 — `tally_invoice_matches` table (Tally voucher ↔ enquiry invoice linkage; UNIQUE(voucher_id, invoice_id))
+- [x] Migration 028 — Phase 5B settings (`tally_monthly_target` default = "0")
+- [x] Migration 029 — `resolved_customer_id` column on `tally_customer_match_suggestions`
+
+**C. Finance dashboard (/finance)**
+- [x] Replaced stub hub with full dashboard: pending batch alerts, receivable ageing bucket totals (Not due / 1–30 / 31–60 / 61–90 / 90+ days), 6-month sales trend grid, reconciliation action buttons
+- [x] `_tally_monthly_summary(db, months)` helper — returns month buckets for approved, non-duplicate vouchers only
+- [x] `_fmt_paise(paise)` helper — Indian Cr/L/thousand formatted string from integer paise
+- [x] `fmt_inr` Jinja filter registered — same formatting for templates
+
+**D. Outstanding payments (/finance/outstanding)**
+- [x] Full table of current-snapshot receivable items; ageing bucket badges (badge-error for 90+, badge-warn for 31–90, badge-success for Not due)
+- [x] Summary cards at top (one per bucket)
+- [x] Snapshot date header; grand total in tfoot
+- [x] `_calc_overdue_days(due_date_str, snapshot_date_str)` — max(0, snapshot − due) in days; not from today
+- [x] `_ageing_bucket(overdue_days)` — bucket label string
+
+**E. XLSX download (/finance/outstanding/download, POST)**
+- [x] `_sanitise_xlsx_cell(val)` — prefixes strings starting with `=`, `+`, `-`, `@` with `'` (formula injection prevention)
+- [x] openpyxl-generated workbook in `io.BytesIO`; header row with bold formatting; auto-sized columns; returned as `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`
+- [x] Auth + CSRF enforced on download endpoint
+
+**F. Customer match reconciliation (/finance/reconcile/customers)**
+- [x] Table of pending suggestions with Tally name, suggested match, similarity score
+- [x] Approve form: customer dropdown override (defaults to suggested match); sets `customer_id` on all matching vouchers, marks suggestion resolved
+- [x] Reject form: marks suggestion rejected
+- [x] `resolved_customer_id` stored on approve
+
+**G. Invoice reconciliation (/finance/reconcile/invoices)**
+- [x] Unmatched vouchers section: inline invoice_number text input + Link button
+- [x] Recent matches section showing confirmed links
+- [x] Creates row in `tally_invoice_matches` with `match_basis='manual'`
+
+**H. Dashboard integration**
+- [x] Finance section added to `/dashboard` (admin-only); shows outstanding total, overdue amount, Tally this-month invoiced, pending batch count
+- [x] Tally Finance Snapshot section added to `/sales/weekly-review` (shown only when `tally_snap_date` is truthy)
+
+**I. Customer profile outstanding (/masters/customers/<cid>)**
+- [x] Tally outstanding section: per-bill table with ref_no, invoice_date, due_date, pending amount (fmt_inr), overdue_days, bucket badges
+- [x] Shown above enquiry history when any outstanding items exist for the customer
+- [x] Links to full outstanding report
+
+**J. Overdue warning on order confirmation**
+- [x] `enquiry_confirm_order()`: after successful confirmation, checks if customer has overdue Tally receivables from current snapshot; flashes warning "Note: This customer has ₹X in overdue payments (as of DATE). Consider confirming payment before dispatch."
+- [x] Warning only — no block on confirmation
+
+### Files changed
+| File | Change |
+|------|--------|
+| `app.py` | Migrations 027–029; `fmt_inr` filter; `FINANCE_MAX_ROWS`; parser row limits; rewritten `_run_tally_customer_matching()`; fixed `finance_batch_approve()`; `_fmt_paise`, `_calc_overdue_days`, `_ageing_bucket`, `_sanitise_xlsx_cell`, `_tally_monthly_summary` helpers; `finance_hub()` replaced; new routes: `finance_outstanding`, `finance_outstanding_download`, `finance_reconcile_customers`, `finance_reconcile_customer_approve`, `finance_reconcile_customer_reject`, `finance_reconcile_invoices`, `finance_reconcile_invoice_match`; dashboard and weekly_review updated; `masters_customer_profile` updated; `enquiry_confirm_order` overdue warning |
+| `templates/finance_hub.html` | Replaced — full dashboard with ageing buckets, monthly trend, reconciliation links |
+| `templates/finance_outstanding.html` | New — outstanding report with ageing badges and XLSX download |
+| `templates/finance_reconcile_customers.html` | New — pending fuzzy match approval/rejection UI |
+| `templates/finance_reconcile_invoices.html` | New — manual Tally-to-invoice linking |
+| `templates/dashboard.html` | Finance section added (admin-only) |
+| `templates/weekly_review.html` | Tally Finance Snapshot section added |
+| `templates/masters_customer_profile.html` | Tally outstanding section added |
+| `test_phase5b.py` | Phase 5B test suite (new, 64 tests) |
+| `V2_PROGRESS.md` | This section |
+
+### Migrations
+| Version | Name | Description |
+|---------|------|-------------|
+| 27 | tally invoice matches | Links Tally vouchers to enquiry invoices; UNIQUE(voucher_id, invoice_id) |
+| 28 | Phase 5B settings | `tally_monthly_target` default setting |
+| 29 | match suggestions v2 | `resolved_customer_id` column on `tally_customer_match_suggestions` |
+
+### Test results
+```
+Phase 1:  30 passed, 0 failed   (python3 test_phase1.py)
+Phase 2:  58 passed, 0 failed   (python3 test_phase2.py)
+Phase 3:  61 passed, 0 failed   (python3 test_phase3.py)
+Phase 4:  53 passed, 0 failed   (python3 test_phase4.py)
+Phase 5A: 87 passed, 0 failed   (pytest test_phase5a.py)
+Phase 5B: 64 passed, 0 failed   (pytest test_phase5b.py)
+Total:   353 passed, 0 failed
+```
+
+### Technical decisions
+- **Fuzzy match non-auto-apply**: Separating fuzzy from exact/alias matches is the core safety decision. Auto-applying a 0.80+ fuzzy match could wrongly link financial data to the wrong customer. The suggestion UI lets a human verify before committing.
+- **Snapshot date ordering for is_current**: Using `MAX(snapshot_date)` across all approved batches (not `MAX(id)` or approval timestamp) means importing an older-dated file after a newer one doesn't regress the current snapshot.
+- **Conflict detection**: Blocking a second approved batch with the same `snapshot_date` prevents silent double-counting in the ageing report.
+- **Formula injection in XLSX**: The `_sanitise_xlsx_cell()` function prefixes any string starting with `=`, `+`, `-`, `@` with a literal `'`. This follows OWASP guidance for CSV/XLSX injection prevention.
+- **Overdue = snapshot − due, not today − due**: Overdue days are calculated relative to the snapshot date, not the current date. This keeps the report reproducible and consistent with the import date, rather than changing as time passes.
+- **Indian number formatting**: `_fmt_paise()` and the `fmt_inr` Jinja filter format paise as Cr/L/thousands per Indian convention (e.g. ₹1,23,45,678).
+- **FINANCE_MAX_ROWS safety cap**: Prevents pathological files from causing out-of-memory or multi-minute parse times on Railway's constrained workers.
+
+### Known gaps / remaining work for Phase 6
+- Commission calculations still not implemented (requires salesperson-to-voucher linkage which needs invoice matching to be more complete)
+- Bills Receivable drill-down per snapshot (view historical snapshots, not just current) not yet built
+- Monthly target for finance (tally_monthly_target setting) not yet wired into a dashboard target-vs-actual display
+- No automated Tally-to-invoice fuzzy matching (all matching is manual via reconcile/invoices)
+- No email/SMS alert when overdue threshold is crossed
