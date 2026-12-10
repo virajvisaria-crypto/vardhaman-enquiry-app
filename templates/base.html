@@ -10,6 +10,11 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
+  {% if staging_mode %}
+  <div style="position:sticky;top:0;z-index:9999;background:#b91c1c;color:#fff;text-align:center;padding:6px 12px;font-size:0.82rem;font-weight:600;letter-spacing:0.03em">
+    STAGING — DEMO DATA — Not for business use
+  </div>
+  {% endif %}
   {% if current_user %}
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-brand">

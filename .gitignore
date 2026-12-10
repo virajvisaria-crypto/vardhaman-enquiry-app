@@ -1,8 +1,26 @@
 *.db
+*.db-shm
+*.db-wal
 __pycache__/
 *.pyc
+*.pyo
 .env
-# Finance import uploads (may contain confidential financial data)
+.env.*
+# Local uploads — may contain confidential data
 finance_uploads/
+feedback_uploads/
+# Reference files and reports — confidential
+reference/
+reports/
 # Actual financial workbooks must never be committed
 # (test fixtures are generated programmatically, not stored as files)
+*.xlsx
+*.xls
+*.csv
+# macOS metadata
+.DS_Store
+# Claude Code local state
+.claude/
+# Backups
+backups/
+*.bak

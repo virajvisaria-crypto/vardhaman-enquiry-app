@@ -1453,6 +1453,9 @@ def get_settings():
     return out
 
 
+_STAGING_MODE = bool(os.environ.get("STAGING"))
+
+
 @app.context_processor
 def inject_globals():
     return {
@@ -1460,6 +1463,7 @@ def inject_globals():
         "settings": get_settings() if "user_id" in session else DEFAULT_SETTINGS,
         "csrf_token": _get_csrf_token(),
         "is_admin": bool(session.get("is_admin", False)),
+        "staging_mode": _STAGING_MODE,
     }
 
 
@@ -1663,7 +1667,14 @@ def register():
     very first admin account can be created without touching the database by
     hand. After that it always redirects to login. New partners are added by an
     admin from Settings > Partners instead of self-signup.
+
+    Set DISABLE_REGISTRATION=1 to block registration entirely (staging/production
+    safety: prevents open first-user signup on a fresh database).
     """
+    if os.environ.get("DISABLE_REGISTRATION"):
+        flash("Registration is disabled on this server.", "error")
+        return redirect(url_for("login"))
+
     db = get_db()
     any_user = db.execute("SELECT id FROM users LIMIT 1").fetchone()
     if any_user is not None:
