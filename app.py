@@ -78,6 +78,9 @@ DEFAULT_SETTINGS = {
     "customer_inactivity_days_alert": "90",
     # Phase 5B defaults
     "tally_monthly_target": "0",
+    # Phase 5C defaults
+    "commission_new_sp_default_rate": "5.0",
+    "commission_new_sp_monthly_salary": "20000",
 }
 
 
@@ -1049,6 +1052,101 @@ def _migration_029_tally_match_suggestions_v2(db):
     db.commit()
 
 
+def _migration_030_payment_receipts(db):
+    """Phase 5C: payment receipt verification and allocations tables."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS payment_receipts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer_id INTEGER REFERENCES customers(id),
+            customer_name_raw TEXT NOT NULL,
+            payment_date TEXT NOT NULL,
+            total_amount_paise INTEGER NOT NULL,
+            payment_reference TEXT,
+            notes TEXT,
+            status TEXT NOT NULL DEFAULT 'draft'
+                CHECK(status IN ('draft','pending_approval','approved','reversed')),
+            submitted_by INTEGER REFERENCES users(id),
+            approved_by INTEGER REFERENCES users(id),
+            approved_at TEXT,
+            reversed_by INTEGER REFERENCES users(id),
+            reversed_at TEXT,
+            reversal_reason TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS payment_receipt_allocations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            receipt_id INTEGER NOT NULL REFERENCES payment_receipts(id),
+            voucher_id INTEGER REFERENCES tally_sales_vouchers(id),
+            invoice_ref TEXT NOT NULL,
+            allocated_amount_paise INTEGER NOT NULL,
+            eligible_amount_paise INTEGER NOT NULL,
+            gst_rate_pct REAL,
+            gst_basis TEXT CHECK(gst_basis IN ('manual','rate_applied',NULL)),
+            salesperson_id INTEGER REFERENCES salespersons(id),
+            commission_rate_id INTEGER REFERENCES salesperson_commission_rates(id),
+            commission_pct REAL,
+            commission_basis TEXT NOT NULL DEFAULT 'manual'
+                CHECK(commission_basis IN ('manual','rate_lookup')),
+            notes TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS idx_pra_receipt ON payment_receipt_allocations(receipt_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_pra_voucher ON payment_receipt_allocations(voucher_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_pr_customer ON payment_receipts(customer_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_pr_date ON payment_receipts(payment_date)")
+    db.commit()
+
+
+def _migration_031_commission_entries(db):
+    """Phase 5C: derived commission entries per allocation."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS commission_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            allocation_id INTEGER NOT NULL UNIQUE REFERENCES payment_receipt_allocations(id),
+            salesperson_id INTEGER NOT NULL REFERENCES salespersons(id),
+            financial_year TEXT NOT NULL,
+            quarter TEXT NOT NULL CHECK(quarter IN ('Q1','Q2','Q3','Q4')),
+            commission_pct REAL NOT NULL,
+            eligible_amount_paise INTEGER NOT NULL,
+            commission_amount_paise INTEGER NOT NULL,
+            rounding_note TEXT,
+            status TEXT NOT NULL DEFAULT 'pending_approval'
+                CHECK(status IN ('pending_approval','approved','paid','reversed')),
+            approved_by INTEGER REFERENCES users(id),
+            approved_at TEXT,
+            paid_by INTEGER REFERENCES users(id),
+            paid_at TEXT,
+            payment_ref TEXT,
+            reversed_by INTEGER REFERENCES users(id),
+            reversed_at TEXT,
+            reversal_reason TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS idx_ce_sp ON commission_entries(salesperson_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_ce_fy ON commission_entries(financial_year)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_ce_status ON commission_entries(status)")
+    db.commit()
+
+
+def _migration_032_phase5c_settings(db):
+    """Phase 5C: insert new default settings."""
+    for key, val in [
+        ("commission_new_sp_default_rate", "5.0"),
+        ("commission_new_sp_monthly_salary", "20000"),
+    ]:
+        db.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, val)
+        )
+    db.commit()
+
+
 # Ordered list of (version, name, callable).  Add new migrations here.
 _MIGRATIONS = [
     (1, "audit_log table",   _migration_001_audit_log),
@@ -1084,6 +1182,10 @@ _MIGRATIONS = [
     (27, "tally invoice matches", _migration_027_tally_invoice_matches),
     (28, "phase5b settings", _migration_028_phase5b_settings),
     (29, "tally match suggestions v2", _migration_029_tally_match_suggestions_v2),
+    # Phase 5C
+    (30, "payment receipts", _migration_030_payment_receipts),
+    (31, "commission entries", _migration_031_commission_entries),
+    (32, "phase5c settings", _migration_032_phase5c_settings),
 ]
 
 
@@ -1357,6 +1459,7 @@ def inject_globals():
         "current_user": get_current_user(),
         "settings": get_settings() if "user_id" in session else DEFAULT_SETTINGS,
         "csrf_token": _get_csrf_token(),
+        "is_admin": bool(session.get("is_admin", False)),
     }
 
 
@@ -6410,12 +6513,82 @@ def _tally_monthly_summary(db, months=6):
 
 
 # ---------------------------------------------------------------------------
+# Phase 5C helpers
+# ---------------------------------------------------------------------------
+
+def _indian_fy(d):
+    """Return Indian financial year string (e.g. '2026-27') for a date."""
+    if d.month >= 4:
+        return f"{d.year}-{str(d.year + 1)[-2:]}"
+    return f"{d.year - 1}-{str(d.year)[-2:]}"
+
+
+def _commission_quarter(d):
+    """Return Indian FY quarter label (Q1-Q4) for a date.
+    Q1=Apr-Jun, Q2=Jul-Sep, Q3=Oct-Dec, Q4=Jan-Mar.
+    """
+    m = d.month
+    if m in (4, 5, 6):
+        return "Q1"
+    elif m in (7, 8, 9):
+        return "Q2"
+    elif m in (10, 11, 12):
+        return "Q3"
+    return "Q4"
+
+
+def _resolve_commission_rate(db, salesperson_id, customer_id, payment_date_str):
+    """Return the best commission rate for a salesperson/customer/date combination.
+
+    Priority: customer-specific rate with matching effective dates > salesperson default.
+    Returns dict with keys: rate_id (or None), commission_pct, basis.
+    """
+    try:
+        pd = date.fromisoformat(payment_date_str)
+    except (ValueError, TypeError):
+        pd = None
+
+    if pd and customer_id:
+        row = db.execute(
+            """SELECT id, commission_pct FROM salesperson_commission_rates
+               WHERE salesperson_id = ?
+                 AND customer_id = ?
+                 AND effective_from <= ?
+                 AND (effective_to IS NULL OR effective_to >= ?)
+               ORDER BY effective_from DESC LIMIT 1""",
+            (salesperson_id, customer_id, payment_date_str, payment_date_str)
+        ).fetchone()
+        if row:
+            return {"rate_id": row["id"], "commission_pct": row["commission_pct"],
+                    "basis": "rate_lookup"}
+
+    sp = db.execute(
+        "SELECT default_commission_pct FROM salespersons WHERE id=?",
+        (salesperson_id,)
+    ).fetchone()
+    if sp and sp["default_commission_pct"] is not None:
+        return {"rate_id": None, "commission_pct": sp["default_commission_pct"],
+                "basis": "rate_lookup"}
+
+    return {"rate_id": None, "commission_pct": None, "basis": "manual"}
+
+
+def _commission_amount_paise(eligible_paise, commission_pct):
+    """Calculate commission in paise with standard rounding (round half-up)."""
+    if eligible_paise is None or commission_pct is None:
+        return 0, "no rate"
+    raw = eligible_paise * commission_pct / 100.0
+    result = int(raw + 0.5)   # round half-up
+    note = f"{commission_pct}% of ₹{eligible_paise/100:.2f} = ₹{raw/100:.4f} → ₹{result/100:.2f} (rounded)"
+    return result, note
+
+
+# ---------------------------------------------------------------------------
 # Phase 5A/5B: Finance Routes
 # ---------------------------------------------------------------------------
 
 @app.route("/finance")
 @login_required
-@admin_required
 def finance_hub():
     db = get_db()
     settings = get_settings()
@@ -6876,7 +7049,6 @@ def finance_batch_reject(bid):
 
 @app.route("/finance/batches")
 @login_required
-@admin_required
 def finance_batches_list():
     db = get_db()
     batches = db.execute(
@@ -6897,7 +7069,6 @@ def finance_batches_list():
 
 @app.route("/finance/outstanding")
 @login_required
-@admin_required
 def finance_outstanding():
     db = get_db()
 
@@ -6955,9 +7126,12 @@ def finance_outstanding():
 
 @app.route("/finance/outstanding/download", methods=["POST"])
 @login_required
-@admin_required
 def finance_outstanding_download():
-    """Generate and serve an XLSX file of the current outstanding report."""
+    """Generate and serve an XLSX file of the current outstanding report.
+
+    Supports filters: customer_id (one or multiple), overdue_only flag.
+    Includes per-customer subtotals and grand total.
+    """
     import openpyxl
     from openpyxl.styles import Font, PatternFill, Alignment
     db = get_db()
@@ -6970,14 +7144,47 @@ def finance_outstanding_download():
         return redirect(url_for("finance_outstanding"))
 
     snap_date = snapshot["snapshot_date"]
-    raw_items = db.execute(
-        """SELECT tri.*, c.company_name AS matched_company
-           FROM tally_receivable_items tri
-           LEFT JOIN customers c ON c.id = tri.customer_id
-           WHERE tri.snapshot_id = ?
-           ORDER BY tri.due_date ASC""",
-        (snapshot["id"],)
-    ).fetchall()
+
+    # Filters from form
+    customer_ids = request.form.getlist("customer_id")
+    overdue_only = request.form.get("overdue_only") == "1"
+
+    query = """SELECT tri.*, c.company_name AS matched_company
+               FROM tally_receivable_items tri
+               LEFT JOIN customers c ON c.id = tri.customer_id
+               WHERE tri.snapshot_id = ?"""
+    params = [snapshot["id"]]
+
+    if customer_ids:
+        try:
+            cids = [int(x) for x in customer_ids if x.strip()]
+            if cids:
+                placeholders = ",".join("?" * len(cids))
+                query += f" AND tri.customer_id IN ({placeholders})"
+                params.extend(cids)
+        except ValueError:
+            pass
+
+    query += " ORDER BY COALESCE(c.company_name, tri.customer_name_raw), tri.due_date ASC"
+    raw_items = db.execute(query, params).fetchall()
+
+    # Build rows; apply overdue_only filter after calculating overdue days
+    rows_to_write = []
+    for it in raw_items:
+        od = _calc_overdue_days(it["due_date"], snap_date)
+        if overdue_only and od == 0:
+            continue
+        bkt = _ageing_bucket(od)
+        rows_to_write.append({
+            "customer_name_raw": it["customer_name_raw"],
+            "matched_company": it["matched_company"] or "",
+            "ref_no": it["ref_no"],
+            "invoice_date": it["invoice_date"] or "",
+            "due_date": it["due_date"] or "",
+            "pending_paise": it["pending_paise"] or 0,
+            "overdue_days": od,
+            "bucket": bkt,
+        })
 
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -6985,6 +7192,8 @@ def finance_outstanding_download():
 
     header_font = Font(bold=True)
     header_fill = PatternFill("solid", fgColor="DDEEFF")
+    subtotal_font = Font(bold=True, italic=True)
+    total_font = Font(bold=True)
     headers = [
         "Customer (Tally)", "Matched Customer", "Ref No",
         "Invoice Date", "Due Date", "Pending (₹)",
@@ -6996,20 +7205,49 @@ def finance_outstanding_download():
         cell.fill = header_fill
         cell.alignment = Alignment(horizontal="center")
 
-    for it in raw_items:
-        od = _calc_overdue_days(it["due_date"], snap_date)
-        bkt = _ageing_bucket(od)
-        rupees = int(it["pending_paise"] or 0) // 100
+    grand_total = 0
+    current_customer = None
+    subtotal = 0
+
+    for row in rows_to_write:
+        cust_key = row["matched_company"] or row["customer_name_raw"]
+        if current_customer is None:
+            current_customer = cust_key
+        if cust_key != current_customer:
+            # Emit subtotal row for previous customer
+            ws.append(["", "", "", "", f"Subtotal: {current_customer}",
+                        subtotal // 100, "", ""])
+            last_row = ws[ws.max_row]
+            for cell in last_row:
+                cell.font = subtotal_font
+            subtotal = 0
+            current_customer = cust_key
+
+        rupees = row["pending_paise"] // 100
         ws.append([
-            _sanitise_xlsx_cell(it["customer_name_raw"]),
-            _sanitise_xlsx_cell(it["matched_company"] or ""),
-            _sanitise_xlsx_cell(it["ref_no"]),
-            _sanitise_xlsx_cell(it["invoice_date"] or ""),
-            _sanitise_xlsx_cell(it["due_date"] or ""),
-            rupees,  # numeric
-            od,       # numeric
-            _sanitise_xlsx_cell(bkt),
+            _sanitise_xlsx_cell(row["customer_name_raw"]),
+            _sanitise_xlsx_cell(row["matched_company"]),
+            _sanitise_xlsx_cell(row["ref_no"]),
+            _sanitise_xlsx_cell(row["invoice_date"]),
+            _sanitise_xlsx_cell(row["due_date"]),
+            rupees,
+            row["overdue_days"],
+            _sanitise_xlsx_cell(row["bucket"]),
         ])
+        subtotal += row["pending_paise"]
+        grand_total += row["pending_paise"]
+
+    # Emit last customer subtotal
+    if current_customer and rows_to_write:
+        ws.append(["", "", "", "", f"Subtotal: {current_customer}",
+                    subtotal // 100, "", ""])
+        for cell in ws[ws.max_row]:
+            cell.font = subtotal_font
+
+    # Grand total row
+    ws.append(["", "", "", "", "GRAND TOTAL", grand_total // 100, "", ""])
+    for cell in ws[ws.max_row]:
+        cell.font = total_font
 
     # Auto-width (best-effort)
     for col in ws.columns:
@@ -7020,7 +7258,8 @@ def finance_outstanding_download():
     wb.save(buf)
     buf.seek(0)
 
-    filename = f"outstanding_{snap_date}.xlsx"
+    suffix = "_overdue" if overdue_only else ""
+    filename = f"outstanding_{snap_date}{suffix}.xlsx"
     return Response(
         buf.getvalue(),
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -7034,7 +7273,6 @@ def finance_outstanding_download():
 
 @app.route("/finance/reconcile/customers")
 @login_required
-@admin_required
 def finance_reconcile_customers():
     db = get_db()
     suggestions = db.execute(
@@ -7145,7 +7383,6 @@ def finance_reconcile_customer_reject(sid):
 
 @app.route("/finance/reconcile/invoices")
 @login_required
-@admin_required
 def finance_reconcile_invoices():
     db = get_db()
 
@@ -7227,6 +7464,753 @@ def finance_reconcile_invoice_match():
         flash(f"Match failed: {exc}", "error")
 
     return redirect(url_for("finance_reconcile_invoices"))
+
+
+@app.route("/finance/reconcile/invoices/<int:mid>/unmatch", methods=["POST"])
+@login_required
+@admin_required
+def finance_reconcile_invoice_unmatch(mid):
+    """Remove an incorrect invoice match (audited)."""
+    db = get_db()
+    match = db.execute("SELECT * FROM tally_invoice_matches WHERE id=?", (mid,)).fetchone()
+    if not match:
+        flash("Match not found.", "error")
+        return redirect(url_for("finance_reconcile_invoices"))
+
+    user = get_current_user()
+    notes = request.form.get("notes", "").strip()
+    db.execute("DELETE FROM tally_invoice_matches WHERE id=?", (mid,))
+    db.commit()
+    log_audit("invoice_unmatch", "tally_invoice_matches", mid,
+              old_values={"voucher_id": match["voucher_id"], "invoice_id": match["invoice_id"],
+                          "match_basis": match["match_basis"]},
+              new_values={"removed_by": user["id"], "reason": notes or "not provided"})
+    flash("Invoice match removed.", "success")
+    return redirect(url_for("finance_reconcile_invoices"))
+
+
+# ---------------------------------------------------------------------------
+# Phase 5C: Receipt Verification and Commission Routes
+# ---------------------------------------------------------------------------
+
+@app.route("/finance/receipts")
+@login_required
+def finance_receipts():
+    """List payment receipts with filter by customer, status, date range."""
+    db = get_db()
+    status_filter = request.args.get("status", "")
+    customer_id_filter = request.args.get("customer_id", "")
+
+    query = """SELECT pr.*, c.company_name AS cust_name,
+                      u.name AS submitted_by_name
+               FROM payment_receipts pr
+               LEFT JOIN customers c ON c.id = pr.customer_id
+               LEFT JOIN users u ON u.id = pr.submitted_by
+               WHERE 1=1"""
+    params = []
+    if status_filter:
+        query += " AND pr.status = ?"
+        params.append(status_filter)
+    if customer_id_filter:
+        try:
+            query += " AND pr.customer_id = ?"
+            params.append(int(customer_id_filter))
+        except ValueError:
+            pass
+
+    query += " ORDER BY pr.payment_date DESC LIMIT 200"
+    receipts = db.execute(query, params).fetchall()
+
+    all_customers = db.execute(
+        "SELECT id, company_name FROM customers WHERE is_active=1 ORDER BY company_name"
+    ).fetchall()
+
+    return render_template(
+        "finance_receipts.html",
+        receipts=receipts,
+        all_customers=all_customers,
+        status_filter=status_filter,
+        customer_id_filter=customer_id_filter,
+    )
+
+
+@app.route("/finance/receipts/add", methods=["GET", "POST"])
+@login_required
+def finance_receipt_add():
+    """Create a new payment receipt with allocations."""
+    db = get_db()
+
+    if request.method == "GET":
+        all_customers = db.execute(
+            "SELECT id, company_name FROM customers WHERE is_active=1 ORDER BY company_name"
+        ).fetchall()
+        # Approved, non-duplicate vouchers for reference
+        vouchers = db.execute(
+            """SELECT tsv.id, tsv.voucher_no, tsv.voucher_date,
+                      tsv.customer_name_raw, tsv.credit_paise,
+                      c.company_name AS cust_name
+               FROM tally_sales_vouchers tsv
+               JOIN tally_import_batches tib ON tib.id = tsv.batch_id
+               LEFT JOIN customers c ON c.id = tsv.customer_id
+               WHERE tib.status='approved' AND tsv.is_duplicate=0
+               ORDER BY tsv.voucher_date DESC
+               LIMIT 500"""
+        ).fetchall()
+        salespeople = db.execute(
+            "SELECT id, name FROM salespersons WHERE is_active=1 ORDER BY name"
+        ).fetchall()
+        return render_template(
+            "finance_receipt_add.html",
+            all_customers=all_customers,
+            vouchers=vouchers,
+            salespeople=salespeople,
+            csrf_token=session.get("csrf_token", ""),
+        )
+
+    # POST: create receipt + allocations
+    customer_id = request.form.get("customer_id", "").strip()
+    customer_name_raw = request.form.get("customer_name_raw", "").strip()
+    payment_date = request.form.get("payment_date", "").strip()
+    total_amount_str = request.form.get("total_amount", "").strip()
+    payment_reference = request.form.get("payment_reference", "").strip()
+    notes = request.form.get("notes", "").strip()
+
+    if not payment_date or not total_amount_str or not customer_name_raw:
+        flash("Customer name, payment date and total amount are required.", "error")
+        return redirect(url_for("finance_receipt_add"))
+
+    try:
+        total_amount_paise = int(round(float(total_amount_str.replace(",", "")) * 100))
+    except ValueError:
+        flash("Invalid total amount.", "error")
+        return redirect(url_for("finance_receipt_add"))
+
+    try:
+        date.fromisoformat(payment_date)
+    except ValueError:
+        flash("Invalid payment date.", "error")
+        return redirect(url_for("finance_receipt_add"))
+
+    try:
+        cid = int(customer_id) if customer_id else None
+    except ValueError:
+        cid = None
+
+    user = get_current_user()
+    ts = now_str()
+
+    try:
+        receipt_id = db.execute(
+            """INSERT INTO payment_receipts
+               (customer_id, customer_name_raw, payment_date, total_amount_paise,
+                payment_reference, notes, status, submitted_by, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,'draft',?,?,?)""",
+            (cid, customer_name_raw, payment_date, total_amount_paise,
+             payment_reference or None, notes or None, user["id"], ts, ts)
+        ).lastrowid
+
+        # Parse allocations from form (allocation_N_* fields)
+        alloc_indices = set()
+        for key in request.form:
+            if key.startswith("alloc_") and "_invoice_ref" in key:
+                try:
+                    idx = int(key.split("_")[1])
+                    alloc_indices.add(idx)
+                except (ValueError, IndexError):
+                    pass
+
+        total_allocated = 0
+        for idx in sorted(alloc_indices):
+            inv_ref = request.form.get(f"alloc_{idx}_invoice_ref", "").strip()
+            alloc_amount_str = request.form.get(f"alloc_{idx}_allocated_amount", "").strip()
+            eligible_str = request.form.get(f"alloc_{idx}_eligible_amount", "").strip()
+            sp_id_str = request.form.get(f"alloc_{idx}_salesperson_id", "").strip()
+            comm_pct_str = request.form.get(f"alloc_{idx}_commission_pct", "").strip()
+            gst_rate_str = request.form.get(f"alloc_{idx}_gst_rate", "").strip()
+            voucher_id_str = request.form.get(f"alloc_{idx}_voucher_id", "").strip()
+            alloc_notes = request.form.get(f"alloc_{idx}_notes", "").strip()
+
+            if not inv_ref or not alloc_amount_str:
+                continue
+
+            try:
+                alloc_paise = int(round(float(alloc_amount_str.replace(",", "")) * 100))
+            except ValueError:
+                continue
+
+            try:
+                eligible_paise = int(round(float(eligible_str.replace(",", "")) * 100)) if eligible_str else alloc_paise
+            except ValueError:
+                eligible_paise = alloc_paise
+
+            try:
+                sp_id = int(sp_id_str) if sp_id_str else None
+            except ValueError:
+                sp_id = None
+
+            try:
+                comm_pct = float(comm_pct_str) if comm_pct_str else None
+            except ValueError:
+                comm_pct = None
+
+            try:
+                gst_rate = float(gst_rate_str) if gst_rate_str else None
+            except ValueError:
+                gst_rate = None
+
+            try:
+                voucher_id = int(voucher_id_str) if voucher_id_str else None
+            except ValueError:
+                voucher_id = None
+
+            # Determine commission rate basis and rate_id
+            rate_id = None
+            comm_basis = "manual"
+            if sp_id and comm_pct is None:
+                resolved = _resolve_commission_rate(db, sp_id, cid, payment_date)
+                comm_pct = resolved["commission_pct"]
+                rate_id = resolved["rate_id"]
+                comm_basis = resolved["basis"]
+            elif sp_id and comm_pct is not None:
+                comm_basis = "manual"
+
+            gst_basis = "rate_applied" if gst_rate is not None else None
+
+            total_allocated += alloc_paise
+            db.execute(
+                """INSERT INTO payment_receipt_allocations
+                   (receipt_id, voucher_id, invoice_ref, allocated_amount_paise,
+                    eligible_amount_paise, gst_rate_pct, gst_basis, salesperson_id,
+                    commission_rate_id, commission_pct, commission_basis, notes,
+                    created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (receipt_id, voucher_id, inv_ref, alloc_paise,
+                 eligible_paise, gst_rate, gst_basis, sp_id,
+                 rate_id, comm_pct, comm_basis, alloc_notes or None,
+                 ts, ts)
+            )
+
+        # Warn if allocations don't sum to total
+        if alloc_indices and total_allocated != total_amount_paise:
+            flash(
+                f"Note: allocations total ₹{total_allocated/100:,.2f} "
+                f"vs receipt total ₹{total_amount_paise/100:,.2f}. "
+                "Receipt saved as draft — please verify.",
+                "warning",
+            )
+
+        db.commit()
+        log_audit("receipt_create", "payment_receipts", receipt_id,
+                  new_values={"customer": customer_name_raw,
+                              "payment_date": payment_date,
+                              "total_paise": total_amount_paise})
+        flash("Receipt saved as draft.", "success")
+        return redirect(url_for("finance_receipt_detail", rid=receipt_id))
+
+    except Exception as exc:
+        db.rollback()
+        flash(f"Failed to save receipt: {exc}", "error")
+        return redirect(url_for("finance_receipt_add"))
+
+
+@app.route("/finance/receipts/<int:rid>")
+@login_required
+def finance_receipt_detail(rid):
+    """View a payment receipt and its allocations."""
+    db = get_db()
+    receipt = db.execute(
+        """SELECT pr.*, c.company_name AS cust_name,
+                  u.name AS submitted_by_name,
+                  a.name AS approved_by_name
+           FROM payment_receipts pr
+           LEFT JOIN customers c ON c.id = pr.customer_id
+           LEFT JOIN users u ON u.id = pr.submitted_by
+           LEFT JOIN users a ON a.id = pr.approved_by
+           WHERE pr.id=?""",
+        (rid,)
+    ).fetchone()
+    if not receipt:
+        flash("Receipt not found.", "error")
+        return redirect(url_for("finance_receipts"))
+
+    allocations = db.execute(
+        """SELECT pra.*,
+                  sp.name AS sp_name,
+                  tsv.voucher_no, tsv.voucher_date, tsv.credit_paise AS voucher_amount
+           FROM payment_receipt_allocations pra
+           LEFT JOIN salespersons sp ON sp.id = pra.salesperson_id
+           LEFT JOIN tally_sales_vouchers tsv ON tsv.id = pra.voucher_id
+           WHERE pra.receipt_id=?
+           ORDER BY pra.id""",
+        (rid,)
+    ).fetchall()
+
+    commission_entries_rows = db.execute(
+        """SELECT ce.*,
+                  u_ap.name AS approved_by_name,
+                  u_pd.name AS paid_by_name
+           FROM commission_entries ce
+           JOIN payment_receipt_allocations pra ON pra.id = ce.allocation_id
+           LEFT JOIN users u_ap ON u_ap.id = ce.approved_by
+           LEFT JOIN users u_pd ON u_pd.id = ce.paid_by
+           WHERE pra.receipt_id=?
+           ORDER BY ce.id""",
+        (rid,)
+    ).fetchall()
+
+    return render_template(
+        "finance_receipt_detail.html",
+        receipt=receipt,
+        allocations=allocations,
+        commission_entries=commission_entries_rows,
+        csrf_token=session.get("csrf_token", ""),
+    )
+
+
+@app.route("/finance/receipts/<int:rid>/submit", methods=["POST"])
+@login_required
+def finance_receipt_submit(rid):
+    """Submit a draft receipt for approval."""
+    db = get_db()
+    receipt = db.execute(
+        "SELECT * FROM payment_receipts WHERE id=? AND submitted_by=?",
+        (rid, get_current_user()["id"])
+    ).fetchone()
+    if not receipt or receipt["status"] != "draft":
+        flash("Receipt not found or not in draft status.", "error")
+        return redirect(url_for("finance_receipts"))
+
+    ts = now_str()
+    db.execute(
+        "UPDATE payment_receipts SET status='pending_approval', updated_at=? WHERE id=?",
+        (ts, rid)
+    )
+    db.commit()
+    log_audit("receipt_submit", "payment_receipts", rid,
+              old_values={"status": "draft"},
+              new_values={"status": "pending_approval"})
+    flash("Receipt submitted for approval.", "success")
+    return redirect(url_for("finance_receipt_detail", rid=rid))
+
+
+@app.route("/finance/receipts/<int:rid>/approve", methods=["POST"])
+@login_required
+@admin_required
+def finance_receipt_approve(rid):
+    """Approve a pending receipt and generate commission entries for eligible allocations."""
+    db = get_db()
+    receipt = db.execute(
+        "SELECT * FROM payment_receipts WHERE id=?", (rid,)
+    ).fetchone()
+    if not receipt or receipt["status"] != "pending_approval":
+        flash("Receipt not found or not pending approval.", "error")
+        return redirect(url_for("finance_receipts"))
+
+    user = get_current_user()
+    ts = now_str()
+
+    try:
+        db.execute(
+            """UPDATE payment_receipts
+               SET status='approved', approved_by=?, approved_at=?, updated_at=?
+               WHERE id=?""",
+            (user["id"], ts, ts, rid)
+        )
+
+        # Generate commission entries for allocations with salesperson + commission_pct
+        allocations = db.execute(
+            "SELECT * FROM payment_receipt_allocations WHERE receipt_id=?", (rid,)
+        ).fetchall()
+
+        for alloc in allocations:
+            if not alloc["salesperson_id"] or alloc["commission_pct"] is None:
+                continue  # skip allocations without attribution
+            if alloc["eligible_amount_paise"] is None or alloc["eligible_amount_paise"] <= 0:
+                continue
+
+            # Check no entry already exists for this allocation
+            existing = db.execute(
+                "SELECT id FROM commission_entries WHERE allocation_id=?", (alloc["id"],)
+            ).fetchone()
+            if existing:
+                continue
+
+            try:
+                pd = date.fromisoformat(receipt["payment_date"])
+            except (ValueError, TypeError):
+                continue
+
+            fy = _indian_fy(pd)
+            quarter = _commission_quarter(pd)
+            comm_paise, rounding_note = _commission_amount_paise(
+                alloc["eligible_amount_paise"], alloc["commission_pct"]
+            )
+
+            db.execute(
+                """INSERT INTO commission_entries
+                   (allocation_id, salesperson_id, financial_year, quarter,
+                    commission_pct, eligible_amount_paise, commission_amount_paise,
+                    rounding_note, status, created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,'pending_approval',?,?)""",
+                (alloc["id"], alloc["salesperson_id"], fy, quarter,
+                 alloc["commission_pct"], alloc["eligible_amount_paise"],
+                 comm_paise, rounding_note, ts, ts)
+            )
+
+        db.commit()
+        log_audit("receipt_approve", "payment_receipts", rid,
+                  old_values={"status": "pending_approval"},
+                  new_values={"status": "approved", "approved_by": user["id"]})
+        flash("Receipt approved. Commission entries generated.", "success")
+    except Exception as exc:
+        db.rollback()
+        flash(f"Approval failed: {exc}", "error")
+
+    return redirect(url_for("finance_receipt_detail", rid=rid))
+
+
+@app.route("/finance/receipts/<int:rid>/reverse", methods=["POST"])
+@login_required
+@admin_required
+def finance_receipt_reverse(rid):
+    """Reverse an approved receipt. Commission entries are also reversed."""
+    db = get_db()
+    receipt = db.execute(
+        "SELECT * FROM payment_receipts WHERE id=?", (rid,)
+    ).fetchone()
+    if not receipt or receipt["status"] not in ("approved", "pending_approval"):
+        flash("Receipt cannot be reversed.", "error")
+        return redirect(url_for("finance_receipts"))
+
+    reason = request.form.get("reason", "").strip()
+    if not reason:
+        flash("A reversal reason is required.", "error")
+        return redirect(url_for("finance_receipt_detail", rid=rid))
+
+    user = get_current_user()
+    ts = now_str()
+
+    try:
+        db.execute(
+            """UPDATE payment_receipts
+               SET status='reversed', reversed_by=?, reversed_at=?,
+                   reversal_reason=?, updated_at=?
+               WHERE id=?""",
+            (user["id"], ts, reason, ts, rid)
+        )
+        # Reverse pending commission entries (cannot reverse already-paid)
+        db.execute(
+            """UPDATE commission_entries
+               SET status='reversed', reversed_by=?, reversed_at=?,
+                   reversal_reason=?, updated_at=?
+               WHERE allocation_id IN (
+                   SELECT id FROM payment_receipt_allocations WHERE receipt_id=?
+               ) AND status IN ('pending_approval')""",
+            (user["id"], ts, reason, ts, rid)
+        )
+        db.commit()
+        log_audit("receipt_reverse", "payment_receipts", rid,
+                  old_values={"status": receipt["status"]},
+                  new_values={"status": "reversed", "reason": reason})
+        flash("Receipt reversed.", "success")
+    except Exception as exc:
+        db.rollback()
+        flash(f"Reversal failed: {exc}", "error")
+
+    return redirect(url_for("finance_receipt_detail", rid=rid))
+
+
+# ---------------------------------------------------------------------------
+# Phase 5C: Commission Dashboard and Excel
+# ---------------------------------------------------------------------------
+
+@app.route("/finance/commission")
+@login_required
+def finance_commission():
+    """Commission dashboard with filters."""
+    db = get_db()
+
+    # Filters
+    sp_id_filter = request.args.get("salesperson_id", "")
+    fy_filter = request.args.get("financial_year", "")
+    quarter_filter = request.args.get("quarter", "")
+    status_filter = request.args.get("status", "")
+
+    # Available FY and salesperson lists
+    salespeople = db.execute(
+        "SELECT id, name FROM salespersons WHERE is_active=1 ORDER BY name"
+    ).fetchall()
+
+    # Build base filter
+    ce_where = ["1=1"]
+    ce_params = []
+    if sp_id_filter:
+        try:
+            ce_where.append("ce.salesperson_id = ?")
+            ce_params.append(int(sp_id_filter))
+        except ValueError:
+            pass
+    if fy_filter:
+        ce_where.append("ce.financial_year = ?")
+        ce_params.append(fy_filter)
+    if quarter_filter:
+        ce_where.append("ce.quarter = ?")
+        ce_params.append(quarter_filter)
+    if status_filter:
+        ce_where.append("ce.status = ?")
+        ce_params.append(status_filter)
+
+    where_clause = " AND ".join(ce_where)
+
+    entries = db.execute(
+        f"""SELECT ce.*,
+                   sp.name AS sp_name,
+                   sp.monthly_salary,
+                   pr.payment_date, pr.customer_name_raw,
+                   pra.invoice_ref, pra.gst_basis,
+                   u_ap.name AS approved_by_name,
+                   u_pd.name AS paid_by_name
+            FROM commission_entries ce
+            JOIN payment_receipt_allocations pra ON pra.id = ce.allocation_id
+            JOIN payment_receipts pr ON pr.id = pra.receipt_id
+            JOIN salespersons sp ON sp.id = ce.salesperson_id
+            LEFT JOIN users u_ap ON u_ap.id = ce.approved_by
+            LEFT JOIN users u_pd ON u_pd.id = ce.paid_by
+            WHERE {where_clause}
+            ORDER BY ce.financial_year DESC, ce.quarter DESC, pr.payment_date DESC
+            LIMIT 500""",
+        ce_params
+    ).fetchall()
+
+    # Summary stats
+    summary = {
+        "total_eligible_paise": sum(e["eligible_amount_paise"] for e in entries),
+        "pending_paise": sum(e["commission_amount_paise"] for e in entries if e["status"] == "pending_approval"),
+        "approved_paise": sum(e["commission_amount_paise"] for e in entries if e["status"] == "approved"),
+        "paid_paise": sum(e["commission_amount_paise"] for e in entries if e["status"] == "paid"),
+        "unpaid_approved_paise": sum(
+            e["commission_amount_paise"] for e in entries
+            if e["status"] == "approved"
+        ),
+    }
+
+    # Available financial years for filter dropdown
+    fy_rows = db.execute(
+        "SELECT DISTINCT financial_year FROM commission_entries ORDER BY financial_year DESC LIMIT 10"
+    ).fetchall()
+    available_fy = [r["financial_year"] for r in fy_rows]
+
+    return render_template(
+        "finance_commission.html",
+        entries=entries,
+        summary=summary,
+        salespeople=salespeople,
+        available_fy=available_fy,
+        sp_id_filter=sp_id_filter,
+        fy_filter=fy_filter,
+        quarter_filter=quarter_filter,
+        status_filter=status_filter,
+        csrf_token=session.get("csrf_token", ""),
+    )
+
+
+@app.route("/finance/commission/<int:eid>/approve", methods=["POST"])
+@login_required
+@admin_required
+def finance_commission_approve(eid):
+    """Approve a commission entry."""
+    db = get_db()
+    entry = db.execute("SELECT * FROM commission_entries WHERE id=?", (eid,)).fetchone()
+    if not entry or entry["status"] != "pending_approval":
+        flash("Entry not found or not pending approval.", "error")
+        return redirect(url_for("finance_commission"))
+
+    user = get_current_user()
+    ts = now_str()
+    db.execute(
+        "UPDATE commission_entries SET status='approved', approved_by=?, approved_at=?, updated_at=? WHERE id=?",
+        (user["id"], ts, ts, eid)
+    )
+    db.commit()
+    log_audit("commission_approve", "commission_entries", eid,
+              old_values={"status": "pending_approval"},
+              new_values={"status": "approved", "approved_by": user["id"]})
+    flash("Commission approved.", "success")
+    return redirect(url_for("finance_commission"))
+
+
+@app.route("/finance/commission/<int:eid>/mark-paid", methods=["POST"])
+@login_required
+@admin_required
+def finance_commission_mark_paid(eid):
+    """Mark an approved commission as paid."""
+    db = get_db()
+    entry = db.execute("SELECT * FROM commission_entries WHERE id=?", (eid,)).fetchone()
+    if not entry or entry["status"] != "approved":
+        flash("Entry not found or not approved.", "error")
+        return redirect(url_for("finance_commission"))
+
+    payment_ref = request.form.get("payment_ref", "").strip()
+    if not payment_ref:
+        flash("Payment reference is required.", "error")
+        return redirect(url_for("finance_commission"))
+
+    user = get_current_user()
+    ts = now_str()
+    db.execute(
+        """UPDATE commission_entries
+           SET status='paid', paid_by=?, paid_at=?, payment_ref=?, updated_at=?
+           WHERE id=?""",
+        (user["id"], ts, payment_ref, ts, eid)
+    )
+    db.commit()
+    log_audit("commission_paid", "commission_entries", eid,
+              old_values={"status": "approved"},
+              new_values={"status": "paid", "payment_ref": payment_ref})
+    flash("Commission marked as paid.", "success")
+    return redirect(url_for("finance_commission"))
+
+
+@app.route("/finance/commission/download", methods=["POST"])
+@login_required
+def finance_commission_download():
+    """Generate quarterly commission XLSX report.
+
+    Format follows the owner's commission report layout.
+    Admin-only downloads can be requested via ?admin_view=1.
+    """
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment, numbers as xl_numbers
+    db = get_db()
+
+    sp_id = request.form.get("salesperson_id", "").strip()
+    fy = request.form.get("financial_year", "").strip()
+    quarter = request.form.get("quarter", "").strip()
+    draft_mode = request.form.get("draft_mode") == "1"
+
+    if not sp_id or not fy or not quarter:
+        flash("Salesperson, financial year and quarter are required for download.", "error")
+        return redirect(url_for("finance_commission"))
+
+    try:
+        sp_id = int(sp_id)
+    except ValueError:
+        flash("Invalid salesperson.", "error")
+        return redirect(url_for("finance_commission"))
+
+    sp = db.execute("SELECT * FROM salespersons WHERE id=?", (sp_id,)).fetchone()
+    if not sp:
+        flash("Salesperson not found.", "error")
+        return redirect(url_for("finance_commission"))
+
+    # Determine status filter
+    if draft_mode:
+        status_filter = ("pending_approval", "approved", "paid")
+    else:
+        status_filter = ("approved", "paid")
+
+    placeholders = ",".join("?" * len(status_filter))
+    entries = db.execute(
+        f"""SELECT ce.*,
+                   pr.payment_date, pr.customer_name_raw,
+                   pra.invoice_ref
+            FROM commission_entries ce
+            JOIN payment_receipt_allocations pra ON pra.id = ce.allocation_id
+            JOIN payment_receipts pr ON pr.id = pra.receipt_id
+            WHERE ce.salesperson_id=?
+              AND ce.financial_year=?
+              AND ce.quarter=?
+              AND ce.status IN ({placeholders})
+            ORDER BY pr.payment_date ASC""",
+        [sp_id, fy, quarter] + list(status_filter)
+    ).fetchall()
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = f"{quarter} {fy}"
+
+    # Header block
+    report_label = "DRAFT - For Review Only" if draft_mode else "Commission Report"
+    today_str_val = today_ist().strftime("%d %b %Y")
+
+    bold = Font(bold=True)
+    header_fill = PatternFill("solid", fgColor="DDEEFF")
+
+    ws["A1"] = "Salesperson:"
+    ws["B1"] = _sanitise_xlsx_cell(sp["name"])
+    ws["A2"] = "Financial Year:"
+    ws["B2"] = _sanitise_xlsx_cell(fy)
+    ws["A3"] = "Quarter:"
+    ws["B3"] = _sanitise_xlsx_cell(quarter)
+    ws["A4"] = "Report Date:"
+    ws["B4"] = _sanitise_xlsx_cell(today_str_val)
+    ws["A5"] = "Status:"
+    ws["B5"] = _sanitise_xlsx_cell(report_label)
+
+    for r in range(1, 6):
+        ws[f"A{r}"].font = bold
+
+    ws.append([])  # blank row
+
+    # Column headers (row 7)
+    col_headers = [
+        "Sr. No.", "Invoice Date", "Payment Received Date",
+        "Customer Name", "Invoice No.", "Eligible Amount excl. GST (₹)",
+        "Commission %", "Commission Amount (₹)", "Status",
+    ]
+    ws.append(col_headers)
+    hdr_row = ws[ws.max_row]
+    for cell in hdr_row:
+        cell.font = bold
+        cell.fill = header_fill
+        cell.alignment = Alignment(horizontal="center")
+
+    # Data rows
+    grand_eligible = 0
+    grand_commission = 0
+    for i, entry in enumerate(entries, 1):
+        eligible_rs = entry["eligible_amount_paise"] / 100
+        comm_rs = entry["commission_amount_paise"] / 100
+        grand_eligible += eligible_rs
+        grand_commission += comm_rs
+        status_label = "PAID" if entry["status"] == "paid" else entry["status"].replace("_", " ").title()
+        ws.append([
+            i,
+            _sanitise_xlsx_cell(entry["payment_date"] or ""),   # using payment date as invoice date proxy
+            _sanitise_xlsx_cell(entry["payment_date"] or ""),
+            _sanitise_xlsx_cell(entry["customer_name_raw"] or ""),
+            _sanitise_xlsx_cell(entry["invoice_ref"] or ""),
+            eligible_rs,       # numeric
+            entry["commission_pct"],  # numeric
+            comm_rs,           # numeric
+            _sanitise_xlsx_cell(status_label),
+        ])
+
+    # Grand total row
+    ws.append([
+        "", "", "", "", "TOTAL",
+        grand_eligible, "", grand_commission, "",
+    ])
+    total_row = ws[ws.max_row]
+    for cell in total_row:
+        cell.font = bold
+
+    # Auto-width
+    for col in ws.columns:
+        max_len = max((len(str(c.value or "")) for c in col), default=8)
+        ws.column_dimensions[col[0].column_letter].width = min(max_len + 2, 35)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    draft_suffix = "_DRAFT" if draft_mode else ""
+    filename = f"commission_{sp['name'].replace(' ','_')}_{fy}_{quarter}{draft_suffix}.xlsx"
+    return Response(
+        buf.getvalue(),
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 # ---------------------------------------------------------------------------

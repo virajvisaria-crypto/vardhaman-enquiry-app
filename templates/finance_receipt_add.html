@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Add Payment Receipt</h1>
+  <a href="{{ url_for('finance_receipts') }}" class="btn">Cancel</a>
+</div>
+
+<p class="muted small">Enter receipt details and one or more invoice allocations. Allocations must not exceed the receipt total.</p>
+
+<form method="POST" action="{{ url_for('finance_receipt_add') }}" id="receipt-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+  <section class="form-section" style="margin-bottom:24px">
+    <h2 class="sec">Receipt Details</h2>
+    <div class="stacked-form">
+      <label>Customer (Tally name as it appears on invoice) *
+        <input type="text" name="customer_name_raw" required placeholder="Exact name on Tally invoice">
+      </label>
+      <label>Linked Customer (optional)
+        <select name="customer_id">
+          <option value="">— not linked —</option>
+          {% for c in all_customers %}
+          <option value="{{ c.id }}">{{ c.company_name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Payment Received Date *
+        <input type="date" name="payment_date" required>
+      </label>
+      <label>Total Amount Received (₹) *
+        <input type="number" name="total_amount" step="0.01" min="0.01" required placeholder="e.g. 118000.00">
+      </label>
+      <label>Payment Reference
+        <input type="text" name="payment_reference" placeholder="Cheque No / NEFT ref / UTR">
+      </label>
+      <label>Notes
+        <textarea name="notes" rows="2" placeholder="Any relevant notes"></textarea>
+      </label>
+    </div>
+  </section>
+
+  <section class="form-section">
+    <h2 class="sec">Invoice Allocations <span class="sec-note">One row per invoice reference</span></h2>
+    <p class="muted small">For each invoice, enter the allocated amount and the eligible amount excluding GST. If GST rate is known, enter it for reference — the eligible amount must still be explicitly verified.</p>
+
+    <div id="allocations-container">
+      <div class="allocation-row" data-idx="0" style="border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:12px">
+        <div class="form-row" style="flex-wrap:wrap;gap:8px">
+          <label style="flex:1;min-width:140px">Invoice Ref *
+            <input type="text" name="alloc_0_invoice_ref" placeholder="e.g. INV-2026-001">
+          </label>
+          <label style="flex:1;min-width:120px">Tally Voucher (optional)
+            <select name="alloc_0_voucher_id">
+              <option value="">— none —</option>
+              {% for v in vouchers %}
+              <option value="{{ v.id }}">{{ v.voucher_no }} / {{ v.voucher_date }} / {{ v.cust_name or v.customer_name_raw }}</option>
+              {% endfor %}
+            </select>
+          </label>
+        </div>
+        <div class="form-row" style="flex-wrap:wrap;gap:8px;margin-top:8px">
+          <label style="flex:1;min-width:120px">Allocated Amount (₹) *
+            <input type="number" name="alloc_0_allocated_amount" step="0.01" min="0">
+          </label>
+          <label style="flex:1;min-width:120px">Eligible Amount excl. GST (₹) *
+            <input type="number" name="alloc_0_eligible_amount" step="0.01" min="0" placeholder="Manually verified">
+          </label>
+          <label style="flex:1;min-width:80px">GST Rate % (optional)
+            <input type="number" name="alloc_0_gst_rate" step="0.01" min="0" max="100" placeholder="e.g. 18">
+          </label>
+        </div>
+        <div class="form-row" style="flex-wrap:wrap;gap:8px;margin-top:8px">
+          <label style="flex:1;min-width:140px">Salesperson
+            <select name="alloc_0_salesperson_id">
+              <option value="">— not assigned —</option>
+              {% for sp in salespeople %}
+              <option value="{{ sp.id }}">{{ sp.name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label style="flex:1;min-width:100px">Commission % (leave blank to auto-lookup)
+            <input type="number" name="alloc_0_commission_pct" step="0.01" min="0" max="100">
+          </label>
+          <label style="flex:2;min-width:140px">Notes
+            <input type="text" name="alloc_0_notes" placeholder="e.g. partial payment">
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <button type="button" id="add-alloc-btn" class="btn" style="margin-bottom:16px">+ Add Another Invoice</button>
+  </section>
+
+  <div class="form-row">
+    <button type="submit" class="btn btn-primary">Save as Draft</button>
+    <a href="{{ url_for('finance_receipts') }}" class="btn">Cancel</a>
+  </div>
+</form>
+
+<script>
+var allocCount = 1;
+document.getElementById('add-alloc-btn').addEventListener('click', function() {
+  var container = document.getElementById('allocations-container');
+  var idx = allocCount++;
+  var tpl = document.querySelector('.allocation-row').cloneNode(true);
+  tpl.dataset.idx = idx;
+  tpl.querySelectorAll('[name]').forEach(function(el) {
+    el.name = el.name.replace(/_0_/, '_' + idx + '_');
+    if (el.tagName === 'INPUT') el.value = '';
+    if (el.tagName === 'SELECT') el.selectedIndex = 0;
+    if (el.tagName === 'TEXTAREA') el.value = '';
+  });
+  container.appendChild(tpl);
+});
+</script>
+{% endblock %}

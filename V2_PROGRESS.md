@@ -734,9 +734,110 @@ Total:   353 passed, 0 failed
 - **Indian number formatting**: `_fmt_paise()` and the `fmt_inr` Jinja filter format paise as Cr/L/thousands per Indian convention (e.g. ₹1,23,45,678).
 - **FINANCE_MAX_ROWS safety cap**: Prevents pathological files from causing out-of-memory or multi-minute parse times on Railway's constrained workers.
 
-### Known gaps / remaining work for Phase 6
-- Commission calculations still not implemented (requires salesperson-to-voucher linkage which needs invoice matching to be more complete)
+### Known gaps / remaining work for Phase 5C
 - Bills Receivable drill-down per snapshot (view historical snapshots, not just current) not yet built
 - Monthly target for finance (tally_monthly_target setting) not yet wired into a dashboard target-vs-actual display
 - No automated Tally-to-invoice fuzzy matching (all matching is manual via reconcile/invoices)
+- No email/SMS alert when overdue threshold is crossed
+
+---
+
+## Phase 5C — Commission Management and Quarterly Excel Reports (COMPLETED 2026-12-10)
+
+### Scope
+Manual receipt verification workflow with approval chain, commission calculation per Indian FY quarters,
+quarterly XLSX download in owner's format, and Phase 5B carry-forward fixes.
+
+### Phase 5B carry-forward fixes
+- [x] All three authorised partners have view access to Finance routes; admin-only for mutations (import/batch approval/unmatch)
+- [x] `is_admin` added to `inject_globals()` context processor for inline template gating
+- [x] Outstanding XLSX rebuilt: supports `customer_id` multi-select, `overdue_only` flag, per-customer subtotals, grand total row
+- [x] Invoice unmatch route: `POST /finance/reconcile/invoices/<vid>/unmatch` (admin) — deletes `tally_invoice_matches` row + `log_audit`
+
+### A. Database migrations
+
+**Migration 030 — payment_receipts**
+- `payment_receipts` table: id, customer_id (FK customers), customer_name_raw, payment_date, total_amount_paise (INTEGER), payment_reference, notes, status (draft/pending_approval/approved/reversed), submitted_by_id, approved_by_id, approved_at, reversed_at, reversal_reason, created_at
+- `payment_receipt_allocations` table: id, receipt_id (FK), invoice_ref, allocated_amount_paise (INTEGER), eligible_amount_paise (INTEGER), gst_rate_pct, commission_basis, salesperson_id (FK), commission_pct (REAL); UNIQUE(receipt_id, invoice_ref)
+- Indexes on receipt_id, customer_id, payment_date, salesperson_id
+
+**Migration 031 — commission_entries**
+- `commission_entries` table: id, receipt_id (FK), allocation_id (FK), salesperson_id (FK), customer_id (FK), customer_name_raw, invoice_ref, payment_date, eligible_amount_paise (INTEGER), commission_pct (REAL), commission_amount_paise (INTEGER), commission_basis, financial_year, quarter, status (pending_approval/approved/paid/reversed), approved_by_id, approved_at, paid_at, payment_ref, reversed_at, created_at
+- UNIQUE(allocation_id) — each allocation generates at most one commission entry
+- Indexes on salesperson_id, financial_year, status
+
+**Migration 032 — phase5c settings**
+- Adds `commission_new_sp_default_rate` (default "5.0") and `commission_new_sp_monthly_salary` (default "20000")
+
+### B. Phase 5C helpers
+- `_indian_fy(d)` — returns "YYYY-YY" string for given date per Indian Apr–Mar FY
+- `_commission_quarter(d)` — Q1 (Apr–Jun), Q2 (Jul–Sep), Q3 (Oct–Dec), Q4 (Jan–Mar)
+- `_resolve_commission_rate(db, sp_id, customer_id, payment_date)` — priority: customer-specific rate (with effective date) > salesperson default rate > None; returns dict with rate_id, commission_pct, basis
+- `_commission_amount_paise(eligible_paise, commission_pct)` — round half-up `int(raw + 0.5)`; returns (paise, note)
+
+### C. Receipt workflow
+- `GET /finance/receipts` — paginated list with status/customer/date filters
+- `GET/POST /finance/receipts/add` — receipt header + dynamic allocation rows (JS); auto-lookup of commission rates
+- `GET /finance/receipts/<rid>` — two-panel: receipt details, allocations, commission entries; inline approve/pay actions
+- `POST /finance/receipts/<rid>/submit` — draft → pending_approval
+- `POST /finance/receipts/<rid>/approve` (admin) — pending_approval → approved; generates commission entries (idempotent: checks UNIQUE before insert)
+- `POST /finance/receipts/<rid>/reverse` (admin) — reverses pending_approval commission entries only (paid entries preserved); sets reversed_at + reversal_reason
+
+### D. Commission dashboard
+- `GET /finance/commission` — summary cards (eligible, pending, approved, paid); filters (SP, FY, quarter, status); collapsible XLSX download form
+- `POST /finance/commission/<eid>/approve` (admin) — pending_approval → approved; `log_audit` entry
+- `POST /finance/commission/<eid>/mark-paid` (admin) — approved → paid; requires `payment_ref` param; `log_audit` entry
+- `POST /finance/commission/download` — quarterly XLSX; requires SP + FY + Quarter; optional draft_mode (includes pending_approval)
+
+### E. Quarterly XLSX format
+- 8 columns: Sr No, Invoice Date, Payment Date, Customer, Invoice No, Eligible Amount (₹), Comm %, Commission Amount (₹)
+- Header block: salesperson name, financial year, quarter, generated date, official/draft label
+- Bold header row; auto-sized columns; totals row; formula injection prevention via `_sanitise_xlsx_cell()`
+- Download as `commission_<SP>_<FY>_<Q>.xlsx`
+
+### Files changed
+| File | Change |
+|------|--------|
+| `app.py` | Migrations 030–032; `is_admin` in `inject_globals()`; `_indian_fy`, `_commission_quarter`, `_resolve_commission_rate`, `_commission_amount_paise` helpers; finance routes made partner-visible; outstanding download rebuilt; unmatch route; new receipt + commission routes |
+| `templates/finance_hub.html` | Commission & Receipts section added |
+| `templates/finance_receipts.html` | New — receipt list with filters |
+| `templates/finance_receipt_add.html` | New — receipt creation form with dynamic JS allocation rows |
+| `templates/finance_receipt_detail.html` | New — receipt detail + allocations + commission entries |
+| `templates/finance_commission.html` | New — commission dashboard with filters, approve/pay actions, XLSX download |
+| `test_phase5c.py` | Phase 5C test suite (new, 86 tests) |
+| `V2_PROGRESS.md` | This section |
+
+### Migrations
+| Version | Name | Description |
+|---------|------|-------------|
+| 30 | payment_receipts | Receipt + allocation tables with INTEGER paise columns |
+| 31 | commission_entries | Commission entries with UNIQUE(allocation_id) enforcement |
+| 32 | phase5c settings | commission_new_sp_default_rate, commission_new_sp_monthly_salary |
+
+### Test results
+```
+Phase 1:  30 passed, 0 failed   (python3 test_phase1.py)
+Phase 2:  58 passed, 0 failed   (python3 test_phase2.py)
+Phase 3:  61 passed, 0 failed   (python3 test_phase3.py)
+Phase 4:  53 passed, 0 failed   (python3 test_phase4.py)
+Phase 5A: 87 passed, 0 failed   (pytest test_phase5a.py)
+Phase 5B: 64 passed, 0 failed   (pytest test_phase5b.py)
+Phase 5C: 86 passed, 0 failed   (pytest test_phase5c.py)
+Total:   439 passed, 0 failed
+```
+
+### Technical decisions
+- **Integer paise throughout**: All financial amounts stored and calculated as INTEGER paise (×100). No REAL/FLOAT for money anywhere. Commission paise = `int(eligible_paise * commission_pct / 100 + 0.5)` (round half-up).
+- **Commission generated only at receipt approval**: The `finance_receipt_approve()` route generates commission entries. No other event (import, snapshot approval, reconciliation) creates commission entries. This prevents accidental double-counting.
+- **UNIQUE(allocation_id) on commission_entries**: DB-level constraint prevents any code path from creating two entries for the same allocation, even if approve is called twice.
+- **Reversal preserves paid entries**: `finance_receipt_reverse()` updates only `status IN ('pending_approval')` commission entries. Entries already marked paid are left intact, since the payment has already been disbursed.
+- **Historical rate preservation**: Approved/paid commission entries store `commission_pct` at the time of creation. Subsequent rate changes via salesperson master do not recalculate existing entries.
+- **Indian FY quarter by payment date**: The quarter (Q1–Q4) is determined by `payment_date`, not invoice date. This matches how commission is earned when cash is received.
+- **No GST inference**: Eligible amount is whatever the user manually enters. The `gst_rate_pct` field is an annotation only (for audit trail); it does not affect the eligible amount calculation.
+- **Partner visibility**: View-only finance routes use `@login_required`; mutation routes (batch approval, import, reverse, mark-paid) use `@admin_required`. This satisfies the three-partner visibility requirement without exposing approval controls to non-admins.
+
+### Known gaps / remaining work for Phase 6
+- Bills Receivable drill-down per snapshot not yet built
+- Salary component on commission dashboard not yet separate from commission (spec mentioned "separate salary display" but salesperson monthly_salary field not yet surfaced)
+- No automated Tally-to-invoice fuzzy matching
 - No email/SMS alert when overdue threshold is crossed

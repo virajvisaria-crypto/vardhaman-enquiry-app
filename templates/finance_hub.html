@@ -78,7 +78,7 @@
 </div>
 
 {# --- Reconciliation --- #}
-<div class="panel">
+<div class="panel" style="margin-bottom:1.5rem">
   <h2 style="margin-top:0">Reconciliation</h2>
   <div style="display:flex;gap:1rem;flex-wrap:wrap">
     <a href="{{ url_for('finance_reconcile_customers') }}" class="btn {% if pending_fuzzy > 0 %}btn-warn{% endif %}">
@@ -87,6 +87,15 @@
     <a href="{{ url_for('finance_reconcile_invoices') }}" class="btn {% if pending_invoice_matches > 0 %}btn-warn{% endif %}">
       Invoice Matches{% if pending_invoice_matches > 0 %} ({{ pending_invoice_matches }} unmatched){% endif %}
     </a>
+  </div>
+</div>
+
+{# --- Commission --- #}
+<div class="panel">
+  <h2 style="margin-top:0">Commission & Receipts</h2>
+  <div style="display:flex;gap:1rem;flex-wrap:wrap">
+    <a href="{{ url_for('finance_receipts') }}" class="btn btn-primary">Payment Receipts</a>
+    <a href="{{ url_for('finance_commission') }}" class="btn">Commission Dashboard</a>
   </div>
 </div>
 {% endblock %}

@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Receipt #{{ receipt.id }}</h1>
+  <a href="{{ url_for('finance_receipts') }}" class="btn">Back</a>
+</div>
+
+<div class="two-panel">
+  <div class="panel-main">
+    <section>
+      <h2 class="sec">Receipt Details</h2>
+      <table class="data-table">
+        <tr><th>Customer</th><td>{{ receipt.cust_name or receipt.customer_name_raw }}</td></tr>
+        <tr><th>Payment Date</th><td>{{ receipt.payment_date }}</td></tr>
+        <tr><th>Total Amount</th><td>₹{{ receipt.total_amount_paise | fmt_inr }}</td></tr>
+        <tr><th>Payment Reference</th><td>{{ receipt.payment_reference or '—' }}</td></tr>
+        <tr><th>Notes</th><td>{{ receipt.notes or '—' }}</td></tr>
+        <tr><th>Submitted By</th><td>{{ receipt.submitted_by_name or '—' }}</td></tr>
+        {% if receipt.approved_by_name %}
+        <tr><th>Approved By</th><td>{{ receipt.approved_by_name }} ({{ receipt.approved_at[:10] if receipt.approved_at else '' }})</td></tr>
+        {% endif %}
+        {% if receipt.reversed_at %}
+        <tr><th>Reversed</th><td>{{ receipt.reversed_at[:10] }} — {{ receipt.reversal_reason }}</td></tr>
+        {% endif %}
+      </table>
+    </section>
+
+    <section style="margin-top:24px">
+      <h2 class="sec">Invoice Allocations</h2>
+      {% if allocations %}
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Invoice Ref</th><th>Allocated (₹)</th><th>Eligible excl. GST (₹)</th>
+            <th>GST %</th><th>Salesperson</th><th>Comm %</th><th>Basis</th>
+          </tr>
+        </thead>
+        <tbody>
+        {% for a in allocations %}
+        <tr>
+          <td>{{ a.invoice_ref }}</td>
+          <td style="text-align:right">{{ a.allocated_amount_paise | fmt_inr }}</td>
+          <td style="text-align:right">{{ a.eligible_amount_paise | fmt_inr }}</td>
+          <td>{{ a.gst_rate_pct if a.gst_rate_pct else '—' }}</td>
+          <td>{{ a.sp_name or '—' }}</td>
+          <td>{{ a.commission_pct if a.commission_pct is not none else '—' }}</td>
+          <td><span class="badge badge-muted">{{ a.commission_basis }}</span></td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="muted">No allocations recorded.</p>
+      {% endif %}
+    </section>
+
+    {% if commission_entries %}
+    <section style="margin-top:24px">
+      <h2 class="sec">Commission Entries</h2>
+      <table class="data-table">
+        <thead>
+          <tr><th>FY</th><th>Quarter</th><th>SP</th><th>Eligible (₹)</th><th>Comm %</th><th>Commission (₹)</th><th>Status</th><th>Actions</th></tr>
+        </thead>
+        <tbody>
+        {% for ce in commission_entries %}
+        <tr>
+          <td>{{ ce.financial_year }}</td>
+          <td>{{ ce.quarter }}</td>
+          <td>—</td>
+          <td style="text-align:right">{{ ce.eligible_amount_paise | fmt_inr }}</td>
+          <td>{{ ce.commission_pct }}</td>
+          <td style="text-align:right">{{ ce.commission_amount_paise | fmt_inr }}</td>
+          <td>
+            {% if ce.status == 'paid' %}<span class="badge badge-success">Paid</span>
+            {% elif ce.status == 'approved' %}<span class="badge badge-success">Approved</span>
+            {% elif ce.status == 'reversed' %}<span class="badge badge-error">Reversed</span>
+            {% else %}<span class="badge badge-warn">Pending</span>{% endif %}
+          </td>
+          <td>
+            {% if ce.status == 'pending_approval' and is_admin %}
+            <form method="POST" action="{{ url_for('finance_commission_approve', eid=ce.id) }}" style="display:inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="btn btn-small">Approve</button>
+            </form>
+            {% elif ce.status == 'approved' and is_admin %}
+            <form method="POST" action="{{ url_for('finance_commission_mark_paid', eid=ce.id) }}" style="display:inline" onsubmit="return promptRef(this)">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="payment_ref" id="ref_{{ ce.id }}" value="">
+              <button type="submit" class="btn btn-small">Mark Paid</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </section>
+    {% endif %}
+  </div>
+
+  <div class="panel-side">
+    <section>
+      <h2 class="sec">Actions</h2>
+      {% if receipt.status == 'draft' %}
+      <form method="POST" action="{{ url_for('finance_receipt_submit', rid=receipt.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-primary" style="width:100%;margin-bottom:8px">Submit for Approval</button>
+      </form>
+      {% endif %}
+      {% if receipt.status == 'pending_approval' and is_admin %}
+      <form method="POST" action="{{ url_for('finance_receipt_approve', rid=receipt.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-primary" style="width:100%;margin-bottom:8px">Approve Receipt</button>
+      </form>
+      {% endif %}
+      {% if receipt.status in ('approved', 'pending_approval') and is_admin %}
+      <form method="POST" action="{{ url_for('finance_receipt_reverse', rid=receipt.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Reversal Reason *<textarea name="reason" rows="2" required style="margin-top:4px"></textarea></label>
+        <button type="submit" class="btn" style="width:100%;margin-top:8px">Reverse Receipt</button>
+      </form>
+      {% endif %}
+      <div style="margin-top:12px">
+        <span class="badge {% if receipt.status == 'approved' %}badge-success{% elif receipt.status == 'reversed' %}badge-error{% elif receipt.status == 'pending_approval' %}badge-warn{% else %}badge-muted{% endif %}">
+          {{ receipt.status|replace('_',' ')|title }}
+        </span>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script>
+function promptRef(form) {
+  var ref = prompt('Enter payment reference (cheque/NEFT ref):');
+  if (!ref) return false;
+  form.querySelector('[name="payment_ref"]').value = ref;
+  return true;
+}
+</script>
+{% endblock %}
