@@ -1004,3 +1004,63 @@ Phase 6A: 52 passed, 0 failed   (pytest test_phase6a.py)
 Phase 6B: 41 passed, 0 failed   (pytest test_phase6b.py)
 Total:   532 passed, 0 failed
 ```
+
+---
+
+## Phase 7 — Security, Integrity, and Production Readiness
+
+### Summary
+Verification-only phase: adds `verify_migration.py` (production DB health check script) and `test_phase7.py` (security audit tests). No new application features. Confirms the V2 upgrade is production-ready.
+
+### Deliverables
+
+#### `verify_migration.py` (new script)
+Runs 10 check suites against the live database and exits 0 (PASS) or 1 (FAIL):
+1. All 35 migration versions applied
+2. Core tables present (users, enquiries, customers, products, etc.)
+3. Phase 5 tables present (Tally, payment_receipts, commission_entries)
+4. Phase 6 tables present (raw_materials, weekly_email_log, open_drums)
+5. Critical columns (all paise columns, status columns, identity_hash)
+6. Performance indexes (enquiries, tally, commission, inventory, email)
+7. Settings keys (company, email, commission defaults)
+8. Financial integrity (no orphaned commission entries or allocations, no over-allocation)
+9. Tally integrity (duplicate detection active, approved vouchers have identity_hash)
+10. Inventory integrity (no orphaned stock items, all approved counts have approved_at)
+
+```bash
+# Usage on Railway or locally:
+python3 verify_migration.py           # concise output
+python3 verify_migration.py --verbose # all OK lines too
+```
+
+#### Security findings
+
+| Check | Result |
+|-------|--------|
+| Unprotected routes | 3: `/`, `/login`, `/register` — all correct (public by design) |
+| Protected GET routes | 120: 60 @login_required, 60 @admin_required |
+| CSRF | All POST routes without csrf_token return 403 (before_request hook fires before @login_required) |
+| `commission_entries` UNIQUE(allocation_id) | DB-level constraint confirmed preventing double commission |
+| Reversal preserves paid entries | Confirmed: `reverse()` only updates `status IN ('pending_approval')` |
+
+### Files changed
+| File | Change |
+|------|--------|
+| `verify_migration.py` | New — 10-suite DB integrity checker |
+| `test_phase7.py` | New — 19 tests (security, financial integrity, navigation, verify_migration) |
+| `V2_PROGRESS.md` | This section |
+
+### Test results
+```
+Phase 1:  30 passed, 0 failed   (python3 test_phase1.py)
+Phase 2:  58 passed, 0 failed   (python3 test_phase2.py)
+Phase 3:  61 passed, 0 failed   (python3 test_phase3.py)
+Phase 4:  53 passed, 0 failed   (python3 test_phase4.py)
+Phase 5A: 87 passed, 0 failed   (pytest test_phase5a.py)
+Phase 5B: 64 passed, 0 failed   (pytest test_phase5b.py)
+Phase 5C: 86 passed, 0 failed   (pytest test_phase5c.py)
+Phase 6A: 52 passed, 0 failed   (pytest test_phase6a.py)
+Phase 6B: 41 passed, 0 failed   (pytest test_phase6b.py)
+Phase 7:  19 passed, 0 failed   (pytest test_phase7.py) + 52 subtests
+Total:   551 passed, 0 failed
+```
