@@ -925,4 +925,82 @@ Note: 4 TestReceiptWorkflow tests in test_phase5c.py fail when run combined with
 test_phase5a + test_phase5b in the same pytest process (shared module-level DB state).
 They pass when test_phase5c.py is run in isolation. Confirmed pre-existing — same
 failures reproduce on the Phase 5C commit before any Phase 6A changes.
+
+Note: test_phase2.py and test_phase3.py mutate app.DB_PATH in setUp and delete the DB
+in tearDown. Running phases 2–6 in a single pytest invocation causes cross-module DB
+contamination. Each phase must be tested in a separate process (as shown above).
+```
+
+---
+
+## Phase 6B — Weekly Email Framework
+
+### Summary
+Adds a weekly summary email system: an email preview page, a manual test-send route (SMTP/Railway), a `weekly_email_log` table for idempotency, and a standalone `send_weekly_report.py` cron script. Fixes a wrong `log_audit` signature left in the email send route.
+
+### Features
+
+#### Weekly Email Preview `/sales/weekly-review/preview-email`
+- Admin-only page showing the plain-text email body for the current week
+- Send Test Email form (POST) — requires SMTP configuration via Railway env vars
+
+#### Send Test Email `/sales/weekly-review/send-test-email` (POST)
+- Guards: email must be enabled in settings, recipients must be configured, SMTP_HOST must be set
+- On success: logs to `weekly_email_log` with `triggered_by='manual_test'`
+- Flash error on SMTP failure; does not raise
+
+#### `send_weekly_report.py` standalone script
+- Opens the same SQLite DB as the Flask app (resolves via `DATABASE_URL`, `DATABASE_PATH`, `DB_PATH`, or default path)
+- Reads `weekly_email_enabled`, `weekly_email_recipients` from settings
+- Composes the same plain-text body as the Flask `_compose_weekly_email_body()`
+- Double-send guard: checks `weekly_email_log` for a 'sent' row for this `week_start`; exits 0 if already sent
+- Logs 'sent' or 'failed' + error message to `weekly_email_log`
+- Exit codes: 0 = success or no-op, 1 = hard error
+- For Railway cron: set `CRON_SCHEDULE` and run `python3 send_weekly_report.py`
+
+#### Email body content
+- Company name + week date range
+- New enquiries this week (count)
+- Confirmed orders value (₹)
+- Active pipeline (count)
+- Commissions pending approval (count)
+- Outstanding receivables + overdue (from latest Tally snapshot, or "No snapshot imported yet")
+- Last stock count date (or "No counts yet")
+- Automated footer
+
+### Files changed
+| File | Change |
+|------|--------|
+| `app.py` | Fixed wrong `log_audit` call in `weekly_email_send_test` (old signature passed `db` as first arg); added `weekly_email_log` INSERT on successful test send |
+| `send_weekly_report.py` | New — standalone cron emailer script |
+| `test_phase6b.py` | Phase 6B test suite (new, 41 tests) |
+| `V2_PROGRESS.md` | This section |
+
+### Technical decisions
+- **`log_audit` signature fixed**: `log_audit("weekly_email_test_send", "weekly_email", None, new_values={...})` — no `db` parameter. Same pattern as all other inventory route fixes in Phase 6A.
+- **UNIQUE(week_start) in weekly_email_log**: Prevents double-send even if cron fires twice. `INSERT OR REPLACE` overwrites if a 'failed' row exists for the same week (allowing retry), but the double-send guard exits early for 'sent'.
+- **Script isolation**: `send_weekly_report.py` does NOT import the Flask app — it opens SQLite directly. This avoids Flask startup overhead in cron and prevents circular-import problems.
+- **DB path resolution**: The script checks `DATABASE_URL`, `DATABASE_PATH`, `DB_PATH` (test suite env var), then falls back to `<script_dir>/vardhaman.db`. This ensures the script and the Flask app always open the same file.
+
+### SMTP environment variables (Railway)
+| Variable | Description |
+|----------|-------------|
+| `SMTP_HOST` | Required — e.g. `smtp.gmail.com` |
+| `SMTP_PORT` | Default 587 (TLS) |
+| `SMTP_USER` | Login username |
+| `SMTP_PASS` | Login password |
+| `SMTP_FROM` | From address (defaults to SMTP_USER) |
+
+### Test results
+```
+Phase 1:  30 passed, 0 failed   (python3 test_phase1.py)
+Phase 2:  58 passed, 0 failed   (python3 test_phase2.py)
+Phase 3:  61 passed, 0 failed   (python3 test_phase3.py)
+Phase 4:  53 passed, 0 failed   (python3 test_phase4.py)
+Phase 5A: 87 passed, 0 failed   (pytest test_phase5a.py)
+Phase 5B: 64 passed, 0 failed   (pytest test_phase5b.py)
+Phase 5C: 86 passed, 0 failed   (pytest test_phase5c.py)
+Phase 6A: 52 passed, 0 failed   (pytest test_phase6a.py)
+Phase 6B: 41 passed, 0 failed   (pytest test_phase6b.py)
+Total:   532 passed, 0 failed
 ```

@@ -9160,7 +9160,16 @@ def weekly_email_send_test():
                 s.login(smtp_user, smtp_pass)
             s.sendmail(smtp_from, recipients, msg.as_string())
         flash(f"Test email sent to {', '.join(recipients)}.", "success")
-        log_audit(db, "weekly_email", None, "test_send", {"recipients": recipients})
+        log_audit("weekly_email_test_send", "weekly_email", None,
+                  new_values={"recipients": recipients, "week_start": monday.isoformat()})
+        # Log to weekly_email_log (INSERT OR REPLACE to handle retransmits)
+        db.execute(
+            """INSERT OR REPLACE INTO weekly_email_log
+               (week_start, sent_at, recipients, status, triggered_by)
+               VALUES (?, datetime('now'), ?, 'sent', 'manual_test')""",
+            (monday.isoformat(), ",".join(recipients)),
+        )
+        db.commit()
     except Exception as e:
         flash(f"Email send failed: {type(e).__name__}. Check SMTP settings.", "error")
     return redirect(url_for("weekly_email_preview"))
