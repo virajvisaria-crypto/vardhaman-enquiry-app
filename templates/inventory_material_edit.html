@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Edit Material</h1>
+  <a href="{{ url_for('inventory_materials') }}" class="btn">← Materials</a>
+</div>
+<div class="panel">
+  <form method="POST">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Name *<input type="text" name="name" value="{{ mat.name }}" required></label>
+    <label>Grade<input type="text" name="grade" value="{{ mat.grade or '' }}"></label>
+    <label>Category<input type="text" name="category" value="{{ mat.category or '' }}"></label>
+    <label>Supplier<input type="text" name="supplier" value="{{ mat.supplier or '' }}"></label>
+    <label>Packaging Type
+      <select name="packaging_type">
+        <option value="">—</option>
+        {% for pt in ['drum','tin','bag','loose','other'] %}
+        <option value="{{ pt }}" {% if mat.packaging_type == pt %}selected{% endif %}>{{ pt|title }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Net Weight per Package (kg)<input type="number" name="net_weight_kg" step="0.001" min="0" value="{{ mat.net_weight_kg or '' }}"></label>
+    <label>Purchase Rate (₹/kg)<input type="number" name="purchase_rate" step="0.01" min="0" value="{{ mat.purchase_rate or '' }}"></label>
+    <label>Unit<input type="text" name="unit" value="{{ mat.unit or '' }}"></label>
+    <label>Low Stock Threshold (kg)<input type="number" name="low_stock_threshold_kg" step="0.001" min="0" value="{{ mat.low_stock_threshold_kg or '' }}"></label>
+    <label>Notes<textarea name="notes" rows="2">{{ mat.notes or '' }}</textarea></label>
+    <button type="submit" class="btn btn-primary">Save Changes</button>
+  </form>
+</div>
+{% endblock %}

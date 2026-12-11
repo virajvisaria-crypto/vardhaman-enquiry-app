@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Add Material</h1>
+  <a href="{{ url_for('inventory_materials') }}" class="btn">← Materials</a>
+</div>
+<div class="panel">
+  <form method="POST">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Name *<input type="text" name="name" required></label>
+    <label>Grade<input type="text" name="grade"></label>
+    <label>Category<input type="text" name="category"></label>
+    <label>Supplier<input type="text" name="supplier"></label>
+    <label>Packaging Type
+      <select name="packaging_type">
+        <option value="">—</option>
+        <option value="drum">Drum</option><option value="tin">Tin</option>
+        <option value="bag">Bag</option><option value="loose">Loose</option>
+        <option value="other">Other</option>
+      </select>
+    </label>
+    <label>Net Weight per Package (kg)<input type="number" name="net_weight_kg" step="0.001" min="0"></label>
+    <label>Purchase Rate (₹/kg)<input type="number" name="purchase_rate" step="0.01" min="0"></label>
+    <label>Unit<input type="text" name="unit"></label>
+    <label>Low Stock Threshold (kg)<input type="number" name="low_stock_threshold_kg" step="0.001" min="0"></label>
+    <label>Notes<textarea name="notes" rows="2"></textarea></label>
+    <button type="submit" class="btn btn-primary">Add Material</button>
+  </form>
+</div>
+{% endblock %}

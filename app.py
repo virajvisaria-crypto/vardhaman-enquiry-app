@@ -81,6 +81,11 @@ DEFAULT_SETTINGS = {
     # Phase 5C defaults
     "commission_new_sp_default_rate": "5.0",
     "commission_new_sp_monthly_salary": "20000",
+    # Phase 6B defaults
+    "weekly_email_enabled": "0",
+    "weekly_email_day": "Monday",
+    "weekly_email_time": "09:00",
+    "weekly_email_recipients": "",
 }
 
 
@@ -1147,6 +1152,125 @@ def _migration_032_phase5c_settings(db):
     db.commit()
 
 
+# ---------------------------------------------------------------------------
+# Phase 6A migrations (33–34)
+# ---------------------------------------------------------------------------
+
+def _migration_033_inventory(db):
+    """Phase 6A: extend raw_materials + create stock count tables."""
+    cols = {r["name"] for r in db.execute("PRAGMA table_info(raw_materials)")}
+    if "grade" not in cols:
+        # Recreate raw_materials with extended schema (no FK references to it).
+        db.execute("PRAGMA foreign_keys = OFF")
+        db.execute("""
+            CREATE TABLE raw_materials_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                grade TEXT,
+                supplier TEXT,
+                category TEXT,
+                packaging_type TEXT CHECK(packaging_type IN ('drum','tin','bag','loose','other')),
+                net_weight_kg REAL,
+                purchase_rate REAL,
+                unit TEXT,
+                low_stock_threshold_kg REAL,
+                notes TEXT,
+                is_active INTEGER NOT NULL DEFAULT 1
+            )
+        """)
+        db.execute("""
+            INSERT INTO raw_materials_new (id, name, unit, is_active)
+            SELECT id, name, unit, is_active FROM raw_materials
+        """)
+        db.execute("DROP TABLE raw_materials")
+        db.execute("ALTER TABLE raw_materials_new RENAME TO raw_materials")
+        db.execute("""
+            CREATE UNIQUE INDEX idx_rm_name_grade
+            ON raw_materials(LOWER(TRIM(name)), LOWER(TRIM(COALESCE(grade,''))))
+        """)
+        db.execute("PRAGMA foreign_keys = ON")
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS raw_material_stock_counts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            count_date TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'draft'
+                CHECK(status IN ('draft','approved')),
+            notes TEXT,
+            submitted_by INTEGER REFERENCES users(id),
+            approved_by INTEGER REFERENCES users(id),
+            approved_at TEXT,
+            created_at TEXT NOT NULL
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS idx_rmsc_date   ON raw_material_stock_counts(count_date)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_rmsc_status ON raw_material_stock_counts(status)")
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS raw_material_stock_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            count_id  INTEGER NOT NULL REFERENCES raw_material_stock_counts(id),
+            material_id INTEGER NOT NULL REFERENCES raw_materials(id),
+            sealed_packages  INTEGER NOT NULL DEFAULT 0,
+            colour_mixed_kg  REAL    NOT NULL DEFAULT 0,
+            loose_kg         REAL    NOT NULL DEFAULT 0,
+            colour_label     TEXT,
+            purchase_rate_override REAL,
+            notes TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE(count_id, material_id)
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS idx_rmsi_count    ON raw_material_stock_items(count_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_rmsi_material ON raw_material_stock_items(material_id)")
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS raw_material_open_drums (
+            id       INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_id  INTEGER NOT NULL REFERENCES raw_material_stock_items(id),
+            weight_kg REAL NOT NULL,
+            drum_label TEXT,
+            created_at TEXT NOT NULL
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS idx_rmod_item ON raw_material_open_drums(item_id)")
+    db.commit()
+
+
+def _migration_034_inventory_settings(db):
+    """Phase 6A: no new settings required; placeholder for consistency."""
+    pass
+
+
+# ---------------------------------------------------------------------------
+# Phase 6B migration (35)
+# ---------------------------------------------------------------------------
+
+def _migration_035_weekly_email(db):
+    """Phase 6B: weekly email log and settings."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS weekly_email_log (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            week_start  TEXT NOT NULL,
+            sent_at     TEXT NOT NULL,
+            recipients  TEXT,
+            status      TEXT NOT NULL CHECK(status IN ('sent','failed')),
+            error_message TEXT,
+            triggered_by  TEXT NOT NULL,
+            UNIQUE(week_start)
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS idx_wel_sent ON weekly_email_log(sent_at)")
+    for key, val in [
+        ("weekly_email_enabled",    "0"),
+        ("weekly_email_day",        "Monday"),
+        ("weekly_email_time",       "09:00"),
+        ("weekly_email_recipients", ""),
+    ]:
+        db.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, val))
+    db.commit()
+
+
 # Ordered list of (version, name, callable).  Add new migrations here.
 _MIGRATIONS = [
     (1, "audit_log table",   _migration_001_audit_log),
@@ -1186,6 +1310,11 @@ _MIGRATIONS = [
     (30, "payment receipts", _migration_030_payment_receipts),
     (31, "commission entries", _migration_031_commission_entries),
     (32, "phase5c settings", _migration_032_phase5c_settings),
+    # Phase 6A
+    (33, "inventory tables",   _migration_033_inventory),
+    (34, "inventory settings", _migration_034_inventory_settings),
+    # Phase 6B
+    (35, "weekly email log",   _migration_035_weekly_email),
 ]
 
 
@@ -5333,9 +5462,19 @@ def weekly_review():
     db = get_db()
     settings = get_settings()
     today = today_ist()
-    # Find last Monday
-    days_since_monday = today.weekday()
-    monday = today - timedelta(days=days_since_monday)
+
+    # Allow selecting a reporting week via ?week_start=YYYY-MM-DD
+    week_start_param = request.args.get("week_start", "").strip()
+    if week_start_param:
+        try:
+            from datetime import date as _date
+            monday = _date.fromisoformat(week_start_param)
+            # Snap to Monday
+            monday = monday - timedelta(days=monday.weekday())
+        except ValueError:
+            monday = today - timedelta(days=today.weekday())
+    else:
+        monday = today - timedelta(days=today.weekday())
     sunday = monday + timedelta(days=6)
     monday_s = monday.isoformat()
     sunday_s = sunday.isoformat()
@@ -5368,6 +5507,20 @@ def weekly_review():
         (monday_s,),
     ).fetchall()
 
+    # Active pipeline (not lost/cancelled)
+    pipeline_count = db.execute(
+        "SELECT COUNT(*) c FROM enquiries WHERE status NOT IN ('lost','cancelled')"
+    ).fetchone()["c"]
+
+    # Overdue follow-ups (next_followup_date < today and not lost)
+    overdue_followups = db.execute(
+        """SELECT e.id, e.customer_name, e.company_name, e.next_followup_date
+           FROM enquiries e
+           WHERE e.next_followup_date < ? AND e.status NOT IN ('lost','cancelled')
+           ORDER BY e.next_followup_date""",
+        (today.isoformat(),),
+    ).fetchall()
+
     # Upcoming dispatches next 7 days
     next_sunday = (today + timedelta(days=7)).isoformat()
     upcoming_dispatches = db.execute(
@@ -5380,43 +5533,117 @@ def weekly_review():
         (today.isoformat(), next_sunday),
     ).fetchall()
 
+    # Overdue dispatch items (delivery date passed, not yet dispatched)
+    overdue_dispatches = db.execute(
+        """SELECT i.*, e.customer_name, e.company_name FROM enquiry_items i
+           JOIN enquiries e ON e.id = i.enquiry_id
+           WHERE i.confirmed = 1 AND i.dispatched = 0
+             AND i.item_delivery_date IS NOT NULL AND i.item_delivery_date != ''
+             AND i.item_delivery_date < ?
+           ORDER BY i.item_delivery_date""",
+        (today.isoformat(),),
+    ).fetchall()
+
     priority_actions = _get_priority_actions(db, settings)
 
-    # Tally finance snapshot for weekly review (admin only)
+    # Tally finance snapshot
     tally_outstanding_paise = 0
     tally_overdue_paise = 0
     tally_snap_date = None
-    if session.get("is_admin", False):
-        snap_row = db.execute(
-            "SELECT id, snapshot_date FROM tally_receivable_snapshots WHERE is_current=1 LIMIT 1"
+    top_overdue_customers = []
+    snap_row = db.execute(
+        "SELECT id, snapshot_date FROM tally_receivable_snapshots WHERE is_current=1 LIMIT 1"
+    ).fetchone()
+    if snap_row:
+        tally_snap_date = snap_row["snapshot_date"]
+        totals = db.execute(
+            """SELECT SUM(tri.pending_paise) AS total,
+                      SUM(CASE WHEN tri.due_date < trs.snapshot_date
+                               THEN tri.pending_paise ELSE 0 END) AS overdue
+               FROM tally_receivable_items tri
+               JOIN tally_receivable_snapshots trs ON trs.id = tri.snapshot_id
+               WHERE tri.snapshot_id = ?""",
+            (snap_row["id"],),
         ).fetchone()
-        if snap_row:
-            tally_snap_date = snap_row["snapshot_date"]
-            totals = db.execute(
-                """SELECT SUM(tri.pending_paise) AS total,
-                          SUM(CASE WHEN tri.due_date < trs.snapshot_date
-                                   THEN tri.pending_paise ELSE 0 END) AS overdue
-                   FROM tally_receivable_items tri
-                   JOIN tally_receivable_snapshots trs ON trs.id = tri.snapshot_id
-                   WHERE tri.snapshot_id = ?""",
-                (snap_row["id"],)
-            ).fetchone()
-            tally_outstanding_paise = totals["total"] or 0
-            tally_overdue_paise = totals["overdue"] or 0
+        tally_outstanding_paise = totals["total"] or 0
+        tally_overdue_paise = totals["overdue"] or 0
+        # Top overdue customers by amount (admin only — customer names are business-sensitive)
+        if session.get("is_admin", False):
+            top_overdue_customers = db.execute(
+                """SELECT customer_name_raw,
+                          SUM(CASE WHEN due_date < ? THEN pending_paise ELSE 0 END) AS overdue_paise
+                   FROM tally_receivable_items WHERE snapshot_id=?
+                   GROUP BY customer_name_raw
+                   HAVING overdue_paise > 0
+                   ORDER BY overdue_paise DESC LIMIT 5""",
+                (tally_snap_date, snap_row["id"]),
+            ).fetchall()
+
+    # Tally monthly invoiced sales (last 3 months)
+    tally_monthly = db.execute(
+        """SELECT SUBSTR(voucher_date,1,7) AS month,
+                  SUM(debit_paise) AS total_paise,
+                  COUNT(*) AS voucher_count
+           FROM tally_sales_vouchers tsv
+           JOIN tally_import_batches tib ON tib.id = tsv.batch_id
+           WHERE tib.status='approved' AND tsv.is_duplicate=0
+             AND voucher_date >= date('now','-3 months')
+           GROUP BY month ORDER BY month DESC""",
+    ).fetchall()
+
+    # SP target achievement (current quarter)
+    from datetime import date as _d2
+    _td = today
+    _q = ((_td.month - 1) // 3) + 1  # calendar quarter
+    _qstart = _d2(_td.year, (_q-1)*3+1, 1)
+    _qend   = _d2(_td.year, _q*3, 1) + timedelta(days=31)
+    _qend   = _d2(_td.year + (_q==4), ((_q%4)*3+1) if _q<4 else 1, 1) - timedelta(days=1)
+    sp_targets = db.execute(
+        """SELECT sp.name, sqt.target_amount,
+                  COALESCE(SUM(ei.rate * COALESCE(ei.confirmed_qty, ei.quantity)),0) AS confirmed_val
+           FROM salespersons sp
+           LEFT JOIN salesperson_quarterly_targets sqt
+               ON sqt.salesperson_id=sp.id AND sqt.year=? AND sqt.quarter=?
+           LEFT JOIN enquiries e ON e.salesperson_id=sp.id
+           LEFT JOIN enquiry_items ei ON ei.enquiry_id=e.id
+               AND ei.confirmed=1
+               AND ei.confirmed_date >= ? AND ei.confirmed_date <= ?
+           WHERE sp.is_active=1
+           GROUP BY sp.id""",
+        (_td.year, _q, _qstart.isoformat(), _qend.isoformat()),
+    ).fetchall()
+
+    # Commission pending approval
+    comm_pending_count = db.execute(
+        "SELECT COUNT(*) c FROM commission_entries WHERE status='pending_approval'"
+    ).fetchone()["c"]
+
+    # Latest inventory count
+    latest_stock_count = db.execute(
+        "SELECT count_date FROM raw_material_stock_counts WHERE status='approved' ORDER BY count_date DESC LIMIT 1"
+    ).fetchone()
 
     return render_template(
         "weekly_review.html",
-        monday=monday, sunday=sunday,
+        monday=monday, sunday=sunday, today=today,
         new_enquiries=new_enquiries,
         confirmed_this_week=confirmed_this_week,
         confirmed_value=round(confirmed_value, 2),
         followups_completed=followups_completed,
         lost_this_week=lost_this_week,
+        pipeline_count=pipeline_count,
+        overdue_followups=overdue_followups,
         upcoming_dispatches=upcoming_dispatches,
+        overdue_dispatches=overdue_dispatches,
         priority_actions=priority_actions[:5],
         tally_outstanding_paise=tally_outstanding_paise,
         tally_overdue_paise=tally_overdue_paise,
         tally_snap_date=tally_snap_date,
+        top_overdue_customers=top_overdue_customers,
+        tally_monthly=tally_monthly,
+        sp_targets=sp_targets,
+        comm_pending_count=comm_pending_count,
+        latest_stock_count=latest_stock_count,
     )
 
 
@@ -8222,6 +8449,721 @@ def finance_commission_download():
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 6A — Raw Material Inventory
+# ---------------------------------------------------------------------------
+
+INVENTORY_UPLOAD_DIR = os.environ.get(
+    "INVENTORY_UPLOAD_DIR",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "inventory_uploads"),
+)
+_INVENTORY_MAX_FILE_SIZE = 5 * 1024 * 1024  # 5 MB
+
+
+def _calc_stock_item(item, open_drums, material):
+    """Return computed stock breakdown dict for one stock item row.
+
+    packed_kg is None when net_weight_kg is not configured; total_complete
+    is False in that case so callers can display incomplete totals clearly.
+    """
+    sealed    = int(item["sealed_packages"] or 0)
+    open_kg   = sum(float(d["weight_kg"]) for d in open_drums)
+    mixed_kg  = float(item["colour_mixed_kg"] or 0)
+    loose_kg  = float(item["loose_kg"] or 0)
+    net_wt    = material["net_weight_kg"]
+    packed_kg = round(sealed * float(net_wt), 3) if net_wt else None
+    total_complete = packed_kg is not None
+    total_kg  = round((packed_kg or 0) + open_kg + mixed_kg + loose_kg, 3)
+    rate = item["purchase_rate_override"] or material["purchase_rate"]
+    valuation = round(total_kg * float(rate), 2) if (rate and total_complete) else None
+    return {
+        "sealed_packages": sealed,
+        "packed_kg":    packed_kg,
+        "open_kg":      round(open_kg,  3),
+        "mixed_kg":     round(mixed_kg, 3),
+        "loose_kg":     round(loose_kg, 3),
+        "total_kg":     total_kg,
+        "total_complete": total_complete,
+        "rate":         float(rate) if rate else None,
+        "valuation":    valuation,
+    }
+
+
+def _inventory_stock_template_wb():
+    """Return an openpyxl workbook for the blank stock count template."""
+    import openpyxl as _openpyxl
+    wb = _openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Stock Count"
+    from openpyxl.styles import Font
+    bold = Font(bold=True)
+    headers = [
+        "Material Name *", "Grade", "Sealed Packages",
+        "Open Drum Weights (kg, comma-separated)",
+        "Colour Mixed (kg)", "Loose (kg)",
+        "Colour Label", "Notes", "Purchase Rate Override (₹/kg)",
+    ]
+    for col, h in enumerate(headers, 1):
+        cell = ws.cell(row=1, column=col, value=h)
+        cell.font = bold
+        ws.column_dimensions[ws.cell(row=1, column=col).column_letter].width = max(len(h) + 2, 14)
+    ws.cell(row=2, column=1, value="-- Instructions: fill material name as it appears in the material master. Leave unused columns blank. --")
+    return wb
+
+
+@app.route("/inventory")
+@login_required
+def inventory_hub():
+    db = get_db()
+    # Latest approved count
+    latest = db.execute(
+        "SELECT id, count_date FROM raw_material_stock_counts WHERE status='approved' ORDER BY count_date DESC LIMIT 1"
+    ).fetchone()
+
+    packed_kg = open_kg = mixed_kg = loose_kg = 0.0
+    known_valuation = 0.0
+    valuation_incomplete = False
+    item_count = 0
+
+    if latest:
+        items = db.execute(
+            "SELECT rsi.*, rm.net_weight_kg, rm.purchase_rate FROM raw_material_stock_items rsi "
+            "JOIN raw_materials rm ON rm.id = rsi.material_id WHERE rsi.count_id=?",
+            (latest["id"],),
+        ).fetchall()
+        for it in items:
+            drums = db.execute(
+                "SELECT weight_kg FROM raw_material_open_drums WHERE item_id=?", (it["id"],)
+            ).fetchall()
+            calc = _calc_stock_item(it, drums, it)
+            item_count += 1
+            if calc["packed_kg"] is not None:
+                packed_kg += calc["packed_kg"]
+            else:
+                valuation_incomplete = True
+            open_kg   += calc["open_kg"]
+            mixed_kg  += calc["mixed_kg"]
+            loose_kg  += calc["loose_kg"]
+            if calc["valuation"] is not None:
+                known_valuation += calc["valuation"]
+            else:
+                valuation_incomplete = True
+
+    active_materials = db.execute(
+        "SELECT COUNT(*) c FROM raw_materials WHERE is_active=1"
+    ).fetchone()["c"]
+    needs_config = db.execute(
+        "SELECT COUNT(*) c FROM raw_materials WHERE is_active=1 AND (net_weight_kg IS NULL OR purchase_rate IS NULL)"
+    ).fetchone()["c"]
+    recent_counts = db.execute(
+        """SELECT rsc.*, u.name AS submitted_name
+           FROM raw_material_stock_counts rsc
+           LEFT JOIN users u ON u.id = rsc.submitted_by
+           ORDER BY count_date DESC LIMIT 10"""
+    ).fetchall()
+
+    return render_template(
+        "inventory_hub.html",
+        latest=latest,
+        packed_kg=round(packed_kg, 3),
+        open_kg=round(open_kg, 3),
+        mixed_kg=round(mixed_kg, 3),
+        loose_kg=round(loose_kg, 3),
+        known_valuation=round(known_valuation, 2),
+        valuation_incomplete=valuation_incomplete,
+        active_materials=active_materials,
+        needs_config=needs_config,
+        recent_counts=recent_counts,
+        item_count=item_count,
+    )
+
+
+@app.route("/inventory/materials")
+@login_required
+def inventory_materials():
+    db = get_db()
+    materials = db.execute(
+        "SELECT * FROM raw_materials ORDER BY LOWER(name), LOWER(COALESCE(grade,''))"
+    ).fetchall()
+    return render_template("inventory_materials.html", materials=materials)
+
+
+@app.route("/inventory/materials/add", methods=["GET", "POST"])
+@login_required
+def inventory_material_add():
+    db = get_db()
+    if request.method == "POST":
+        name  = request.form.get("name",  "").strip()
+        grade = request.form.get("grade", "").strip()
+        if not name:
+            flash("Material name is required.", "error")
+            return redirect(url_for("inventory_material_add"))
+        # Duplicate check (case/space insensitive)
+        dup = db.execute(
+            "SELECT id FROM raw_materials WHERE LOWER(TRIM(name))=? AND LOWER(TRIM(COALESCE(grade,'')))=?",
+            (name.lower(), grade.lower()),
+        ).fetchone()
+        if dup:
+            flash(f"A material with this name and grade already exists.", "error")
+            return redirect(url_for("inventory_material_add"))
+        db.execute(
+            """INSERT INTO raw_materials
+               (name, grade, supplier, category, packaging_type,
+                net_weight_kg, purchase_rate, unit, low_stock_threshold_kg, notes, is_active)
+               VALUES (?,?,?,?,?,?,?,?,?,?,1)""",
+            (
+                name, grade or None,
+                request.form.get("supplier", "").strip() or None,
+                request.form.get("category", "").strip() or None,
+                request.form.get("packaging_type") or None,
+                request.form.get("net_weight_kg") or None,
+                request.form.get("purchase_rate") or None,
+                request.form.get("unit", "").strip() or None,
+                request.form.get("low_stock_threshold_kg") or None,
+                request.form.get("notes", "").strip() or None,
+            ),
+        )
+        db.commit()
+        log_audit("raw_material_add", "raw_material", None, new_values={"name": name, "grade": grade})
+        flash(f"Material '{name}' added.", "success")
+        return redirect(url_for("inventory_materials"))
+    return render_template("inventory_material_add.html")
+
+
+@app.route("/inventory/materials/<int:mid>/edit", methods=["GET", "POST"])
+@login_required
+def inventory_material_edit(mid):
+    db = get_db()
+    mat = db.execute("SELECT * FROM raw_materials WHERE id=?", (mid,)).fetchone()
+    if not mat:
+        flash("Material not found.", "error")
+        return redirect(url_for("inventory_materials"))
+    if request.method == "POST":
+        name  = request.form.get("name",  "").strip()
+        grade = request.form.get("grade", "").strip()
+        if not name:
+            flash("Material name is required.", "error")
+            return render_template("inventory_material_edit.html", mat=mat)
+        dup = db.execute(
+            "SELECT id FROM raw_materials WHERE LOWER(TRIM(name))=? AND LOWER(TRIM(COALESCE(grade,'')))=? AND id!=?",
+            (name.lower(), grade.lower(), mid),
+        ).fetchone()
+        if dup:
+            flash("Another material with this name and grade already exists.", "error")
+            return render_template("inventory_material_edit.html", mat=mat)
+        db.execute(
+            """UPDATE raw_materials SET name=?, grade=?, supplier=?, category=?,
+               packaging_type=?, net_weight_kg=?, purchase_rate=?, unit=?,
+               low_stock_threshold_kg=?, notes=? WHERE id=?""",
+            (
+                name, grade or None,
+                request.form.get("supplier", "").strip() or None,
+                request.form.get("category", "").strip() or None,
+                request.form.get("packaging_type") or None,
+                request.form.get("net_weight_kg") or None,
+                request.form.get("purchase_rate") or None,
+                request.form.get("unit", "").strip() or None,
+                request.form.get("low_stock_threshold_kg") or None,
+                request.form.get("notes", "").strip() or None,
+                mid,
+            ),
+        )
+        db.commit()
+        log_audit("raw_material_edit", "raw_material", mid, new_values={"name": name, "grade": grade})
+        flash("Material updated.", "success")
+        return redirect(url_for("inventory_materials"))
+    return render_template("inventory_material_edit.html", mat=mat)
+
+
+@app.route("/inventory/materials/<int:mid>/toggle", methods=["POST"])
+@login_required
+def inventory_material_toggle(mid):
+    db = get_db()
+    row = db.execute("SELECT id, is_active, name FROM raw_materials WHERE id=?", (mid,)).fetchone()
+    if row:
+        new_state = 0 if row["is_active"] else 1
+        db.execute("UPDATE raw_materials SET is_active=? WHERE id=?", (new_state, mid))
+        db.commit()
+        log_audit("raw_material_toggle", "raw_material", mid, new_values={"is_active": new_state, "name": row["name"]})
+    return redirect(url_for("inventory_materials"))
+
+
+@app.route("/inventory/stock")
+@login_required
+def inventory_stock_list():
+    db = get_db()
+    counts = db.execute(
+        """SELECT rsc.*, u.name AS submitted_name, ua.name AS approved_name,
+                  (SELECT COUNT(*) FROM raw_material_stock_items WHERE count_id=rsc.id) AS mat_count
+           FROM raw_material_stock_counts rsc
+           LEFT JOIN users u  ON u.id  = rsc.submitted_by
+           LEFT JOIN users ua ON ua.id = rsc.approved_by
+           ORDER BY rsc.count_date DESC"""
+    ).fetchall()
+    return render_template("inventory_stock_list.html", counts=counts)
+
+
+@app.route("/inventory/stock/add", methods=["GET", "POST"])
+@login_required
+def inventory_stock_add():
+    db = get_db()
+    materials = db.execute(
+        "SELECT * FROM raw_materials WHERE is_active=1 ORDER BY LOWER(name), LOWER(COALESCE(grade,''))"
+    ).fetchall()
+    if request.method == "POST":
+        count_date = request.form.get("count_date", "").strip()
+        if not count_date:
+            flash("Count date is required.", "error")
+            return render_template("inventory_stock_add.html", materials=materials, today=today_ist())
+        notes = request.form.get("notes", "").strip() or None
+        cur = db.execute(
+            "INSERT INTO raw_material_stock_counts (count_date, status, notes, submitted_by, created_at) VALUES (?,?,?,?,?)",
+            (count_date, "draft", notes, session.get("user_id"), now_str()),
+        )
+        count_id = cur.lastrowid
+        db.commit()
+        any_entry = False
+        for mat in materials:
+            mid = mat["id"]
+            sealed = int(request.form.get(f"sealed_{mid}", 0) or 0)
+            open_weights_raw = request.form.get(f"open_{mid}", "").strip()
+            mixed  = request.form.get(f"mixed_{mid}", "").strip()
+            loose  = request.form.get(f"loose_{mid}", "").strip()
+            colour = request.form.get(f"colour_{mid}", "").strip() or None
+            notes2 = request.form.get(f"notes_{mid}", "").strip() or None
+            rate_ov = request.form.get(f"rate_{mid}", "").strip() or None
+            mixed_f = float(mixed) if mixed else 0.0
+            loose_f = float(loose) if loose else 0.0
+            # Parse open drum weights
+            open_weights = []
+            for w in open_weights_raw.split(","):
+                w = w.strip()
+                if w:
+                    try:
+                        open_weights.append(float(w))
+                    except ValueError:
+                        pass
+            if sealed == 0 and not open_weights and mixed_f == 0 and loose_f == 0:
+                continue  # skip blank rows
+            cur2 = db.execute(
+                """INSERT INTO raw_material_stock_items
+                   (count_id, material_id, sealed_packages, colour_mixed_kg,
+                    loose_kg, colour_label, purchase_rate_override, notes, created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                (count_id, mid, sealed, mixed_f, loose_f, colour, rate_ov, notes2, now_str()),
+            )
+            item_id = cur2.lastrowid
+            for w in open_weights:
+                db.execute(
+                    "INSERT INTO raw_material_open_drums (item_id, weight_kg, created_at) VALUES (?,?,?)",
+                    (item_id, w, now_str()),
+                )
+            any_entry = True
+        db.commit()
+        if not any_entry:
+            db.execute("DELETE FROM raw_material_stock_counts WHERE id=?", (count_id,))
+            db.commit()
+            flash("No material quantities entered. Count not saved.", "error")
+            return render_template("inventory_stock_add.html", materials=materials, today=today_ist())
+        log_audit("stock_count_create", "stock_count", count_id, new_values={"count_date": count_date})
+        flash(f"Draft stock count created for {count_date}.", "success")
+        return redirect(url_for("inventory_stock_detail", cid=count_id))
+    return render_template("inventory_stock_add.html", materials=materials, today=today_ist())
+
+
+@app.route("/inventory/stock/<int:cid>")
+@login_required
+def inventory_stock_detail(cid):
+    db = get_db()
+    count = db.execute(
+        """SELECT rsc.*, u.name AS submitted_name, ua.name AS approved_name
+           FROM raw_material_stock_counts rsc
+           LEFT JOIN users u  ON u.id  = rsc.submitted_by
+           LEFT JOIN users ua ON ua.id = rsc.approved_by
+           WHERE rsc.id=?""",
+        (cid,),
+    ).fetchone()
+    if not count:
+        flash("Stock count not found.", "error")
+        return redirect(url_for("inventory_stock_list"))
+    items_raw = db.execute(
+        """SELECT rsi.*, rm.name AS mat_name, rm.grade, rm.category,
+                  rm.net_weight_kg, rm.purchase_rate, rm.unit, rm.packaging_type
+           FROM raw_material_stock_items rsi
+           JOIN raw_materials rm ON rm.id = rsi.material_id
+           WHERE rsi.count_id=?
+           ORDER BY LOWER(rm.name), LOWER(COALESCE(rm.grade,''))""",
+        (cid,),
+    ).fetchall()
+    items = []
+    for it in items_raw:
+        drums = db.execute(
+            "SELECT * FROM raw_material_open_drums WHERE item_id=? ORDER BY id", (it["id"],)
+        ).fetchall()
+        calc = _calc_stock_item(it, drums, it)
+        items.append({"row": it, "drums": drums, "calc": calc})
+    return render_template(
+        "inventory_stock_detail.html",
+        count=count, items=items, is_admin=session.get("is_admin", False),
+    )
+
+
+@app.route("/inventory/stock/<int:cid>/approve", methods=["POST"])
+@login_required
+@admin_required
+def inventory_stock_approve(cid):
+    db = get_db()
+    count = db.execute("SELECT id, status, count_date FROM raw_material_stock_counts WHERE id=?", (cid,)).fetchone()
+    if not count:
+        flash("Stock count not found.", "error")
+        return redirect(url_for("inventory_stock_list"))
+    if count["status"] == "approved":
+        flash("Already approved.", "error")
+        return redirect(url_for("inventory_stock_detail", cid=cid))
+    db.execute(
+        "UPDATE raw_material_stock_counts SET status='approved', approved_by=?, approved_at=? WHERE id=?",
+        (session["user_id"], now_str(), cid),
+    )
+    db.commit()
+    log_audit("stock_count_approve", "stock_count", cid, new_values={"count_date": count["count_date"]})
+    flash(f"Stock count for {count['count_date']} approved.", "success")
+    return redirect(url_for("inventory_stock_detail", cid=cid))
+
+
+@app.route("/inventory/stock/<int:cid>/download")
+@login_required
+def inventory_stock_download(cid):
+    db = get_db()
+    count = db.execute("SELECT * FROM raw_material_stock_counts WHERE id=?", (cid,)).fetchone()
+    if not count:
+        flash("Not found.", "error")
+        return redirect(url_for("inventory_stock_list"))
+    items_raw = db.execute(
+        """SELECT rsi.*, rm.name AS mat_name, rm.grade, rm.category,
+                  rm.packaging_type, rm.net_weight_kg, rm.purchase_rate, rm.unit
+           FROM raw_material_stock_items rsi
+           JOIN raw_materials rm ON rm.id = rsi.material_id
+           WHERE rsi.count_id=?
+           ORDER BY LOWER(rm.name), LOWER(COALESCE(rm.grade,''))""",
+        (cid,),
+    ).fetchall()
+    import io as _io
+    import openpyxl as _openpyxl
+    buf = _io.BytesIO()
+    wb = _openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Stock Count"
+    from openpyxl.styles import Font as _Font
+    hdr = _Font(bold=True)
+    headers = [
+        "Material Name", "Grade", "Category", "Pkg Type",
+        "Sealed Pkgs", "Net Wt/Pkg (kg)", "Packed Stock (kg)",
+        "Open Drums", "Open Stock (kg)",
+        "Colour Mixed (kg)", "Loose (kg)",
+        "Total Known (kg)", "Complete?",
+        "Rate (₹/kg)", "Valuation (₹)",
+    ]
+    for c, h in enumerate(headers, 1):
+        cell = ws.cell(row=1, column=c, value=h)
+        cell.font = hdr
+        ws.column_dimensions[ws.cell(row=1, column=c).column_letter].width = max(len(h)+2, 12)
+    for r, it in enumerate(items_raw, 2):
+        drums = db.execute("SELECT weight_kg FROM raw_material_open_drums WHERE item_id=?", (it["id"],)).fetchall()
+        calc = _calc_stock_item(it, drums, it)
+        ws.append([
+            _sanitise_xlsx_cell(it["mat_name"] or ""),
+            _sanitise_xlsx_cell(it["grade"] or ""),
+            _sanitise_xlsx_cell(it["category"] or ""),
+            _sanitise_xlsx_cell(it["packaging_type"] or ""),
+            calc["sealed_packages"],
+            calc["packed_kg"] / calc["sealed_packages"] if (calc["packed_kg"] and calc["sealed_packages"]) else "",
+            calc["packed_kg"] if calc["packed_kg"] is not None else "unknown",
+            len(drums),
+            calc["open_kg"],
+            calc["mixed_kg"],
+            calc["loose_kg"],
+            calc["total_kg"],
+            "Yes" if calc["total_complete"] else "No (pkg wt missing)",
+            calc["rate"] or "",
+            calc["valuation"] if calc["valuation"] is not None else "unavailable",
+        ])
+    wb.save(buf)
+    buf.seek(0)
+    fname = f"stock_count_{count['count_date']}.xlsx"
+    return Response(
+        buf.getvalue(),
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@app.route("/inventory/template")
+@login_required
+def inventory_template_download():
+    import io as _io
+    buf = _io.BytesIO()
+    wb = _inventory_stock_template_wb()
+    wb.save(buf)
+    buf.seek(0)
+    return Response(
+        buf.getvalue(),
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="stock_count_template.xlsx"'},
+    )
+
+
+@app.route("/inventory/stock/import", methods=["POST"])
+@login_required
+def inventory_stock_import():
+    """XLSX import: validates file, parses rows, creates draft stock count."""
+    count_date = request.form.get("count_date", "").strip()
+    if not count_date:
+        flash("Count date is required for import.", "error")
+        return redirect(url_for("inventory_stock_add"))
+    f = request.files.get("file")
+    if not f or not f.filename:
+        flash("No file selected.", "error")
+        return redirect(url_for("inventory_stock_add"))
+    raw = f.read(_INVENTORY_MAX_FILE_SIZE + 1)
+    if len(raw) > _INVENTORY_MAX_FILE_SIZE:
+        flash("File exceeds 5 MB limit.", "error")
+        return redirect(url_for("inventory_stock_add"))
+    # OOXML magic bytes
+    if raw[:4] != b"PK\x03\x04":
+        flash("File must be a valid .xlsx workbook.", "error")
+        return redirect(url_for("inventory_stock_add"))
+    try:
+        import io as _io
+        import openpyxl as _openpyxl
+        wb = _openpyxl.load_workbook(_io.BytesIO(raw), read_only=True, data_only=True)
+        ws = wb.active
+    except Exception:
+        flash("Could not read the workbook. Ensure it is a valid .xlsx file.", "error")
+        return redirect(url_for("inventory_stock_add"))
+
+    db = get_db()
+    # Build material lookup (name+grade -> id)
+    mats_all = db.execute("SELECT id, name, grade FROM raw_materials WHERE is_active=1").fetchall()
+    mat_lookup = {
+        (m["name"].strip().lower(), (m["grade"] or "").strip().lower()): m["id"]
+        for m in mats_all
+    }
+
+    cur = db.execute(
+        "INSERT INTO raw_material_stock_counts (count_date, status, notes, submitted_by, created_at) VALUES (?,?,?,?,?)",
+        (count_date, "draft", f"Imported from {f.filename}", session.get("user_id"), now_str()),
+    )
+    count_id = cur.lastrowid
+    db.commit()
+
+    warnings = []
+    any_entry = False
+    for row_idx, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
+        if not row or not row[0]:
+            continue
+        mat_name = str(row[0]).strip() if row[0] else ""
+        grade    = str(row[1]).strip() if len(row) > 1 and row[1] else ""
+        if not mat_name or mat_name.startswith("--"):
+            continue
+        mat_id = mat_lookup.get((mat_name.lower(), grade.lower()))
+        if mat_id is None:
+            warnings.append(f"Row {row_idx}: material '{mat_name}' grade '{grade}' not found — skipped.")
+            continue
+        try:
+            sealed = int(float(row[2])) if len(row) > 2 and row[2] else 0
+            open_raw = str(row[3]).strip() if len(row) > 3 and row[3] else ""
+            mixed_kg = float(row[4]) if len(row) > 4 and row[4] else 0.0
+            loose_kg = float(row[5]) if len(row) > 5 and row[5] else 0.0
+            colour   = str(row[6]).strip() if len(row) > 6 and row[6] else None
+            notes    = str(row[7]).strip() if len(row) > 7 and row[7] else None
+            rate_ov  = float(row[8]) if len(row) > 8 and row[8] else None
+        except (ValueError, TypeError):
+            warnings.append(f"Row {row_idx}: invalid numeric value — skipped.")
+            continue
+        # Parse open drum weights
+        open_weights = []
+        for w in open_raw.split(","):
+            w = w.strip()
+            if w:
+                try:
+                    open_weights.append(float(w))
+                except ValueError:
+                    pass
+        if sealed == 0 and not open_weights and mixed_kg == 0 and loose_kg == 0:
+            continue
+        try:
+            cur2 = db.execute(
+                """INSERT OR IGNORE INTO raw_material_stock_items
+                   (count_id, material_id, sealed_packages, colour_mixed_kg,
+                    loose_kg, colour_label, purchase_rate_override, notes, created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                (count_id, mat_id, sealed, mixed_kg, loose_kg, colour, rate_ov, notes, now_str()),
+            )
+            item_id = cur2.lastrowid
+            if item_id:
+                for w in open_weights:
+                    db.execute(
+                        "INSERT INTO raw_material_open_drums (item_id, weight_kg, created_at) VALUES (?,?,?)",
+                        (item_id, w, now_str()),
+                    )
+                any_entry = True
+        except Exception:
+            warnings.append(f"Row {row_idx}: could not save material '{mat_name}' — skipped.")
+    db.commit()
+
+    if not any_entry:
+        db.execute("DELETE FROM raw_material_stock_counts WHERE id=?", (count_id,))
+        db.commit()
+        flash("No valid material rows found in the uploaded file.", "error")
+        return redirect(url_for("inventory_stock_add"))
+
+    for w in warnings:
+        flash(w, "warn")
+    log_audit("stock_count_import", "stock_count", count_id, new_values={"count_date": count_date, "filename": f.filename})
+    flash(f"Draft stock count imported for {count_date}. Review below and approve when ready.", "success")
+    return redirect(url_for("inventory_stock_detail", cid=count_id))
+
+
+# ---------------------------------------------------------------------------
+# Phase 6B — Weekly Report enhancements + email framework
+# ---------------------------------------------------------------------------
+
+def _compose_weekly_email_body(db, settings, monday, sunday):
+    """Return plain-text summary body for weekly email.
+
+    Intentionally excludes: individual customer names/balances, commission
+    details per salesperson, raw material grades, financial workbooks.
+    """
+    mon_s = monday.isoformat()
+    sun_s = sunday.isoformat()
+    new_enq = db.execute(
+        "SELECT COUNT(*) c FROM enquiries WHERE enquiry_date >= ? AND enquiry_date <= ?",
+        (mon_s, sun_s),
+    ).fetchone()["c"]
+    confirmed_val = db.execute(
+        """SELECT COALESCE(SUM(i.rate * COALESCE(i.confirmed_qty, i.quantity)), 0) val
+           FROM enquiry_items i WHERE i.confirmed=1 AND i.confirmed_date >= ? AND i.confirmed_date <= ?""",
+        (mon_s, sun_s),
+    ).fetchone()["val"] or 0
+    pipeline = db.execute(
+        "SELECT COUNT(*) c FROM enquiries WHERE status NOT IN ('lost','cancelled')"
+    ).fetchone()["c"]
+    pending_comm = db.execute(
+        "SELECT COUNT(*) c FROM commission_entries WHERE status='pending_approval'"
+    ).fetchone()["c"]
+    latest_snap = db.execute(
+        "SELECT snapshot_date FROM tally_receivable_snapshots WHERE is_current=1 LIMIT 1"
+    ).fetchone()
+    outstanding_paise = 0
+    overdue_paise = 0
+    if latest_snap:
+        t = db.execute(
+            """SELECT COALESCE(SUM(tri.pending_paise),0) tot,
+                      COALESCE(SUM(CASE WHEN tri.due_date < trs.snapshot_date
+                                   THEN tri.pending_paise ELSE 0 END),0) ovd
+               FROM tally_receivable_items tri
+               JOIN tally_receivable_snapshots trs ON trs.id = tri.snapshot_id
+               WHERE trs.is_current=1"""
+        ).fetchone()
+        outstanding_paise = t["tot"]
+        overdue_paise = t["ovd"]
+    latest_stock = db.execute(
+        "SELECT count_date FROM raw_material_stock_counts WHERE status='approved' ORDER BY count_date DESC LIMIT 1"
+    ).fetchone()
+
+    company = settings.get("company_name", "Vardhaman Elastomer LLP")
+    lines = [
+        f"{company} — Weekly Business Summary",
+        f"Week: {monday.strftime('%d %b %Y')} to {sunday.strftime('%d %b %Y')}",
+        "",
+        f"New Enquiries This Week:   {new_enq}",
+        f"Confirmed Orders Value:    ₹{confirmed_val:,.0f}",
+        f"Active Pipeline:           {pipeline} enquiries",
+        f"Commissions Pending Approval: {pending_comm}",
+        "",
+    ]
+    if latest_snap:
+        lines += [
+            f"Outstanding Receivables:   ₹{outstanding_paise//100:,} (as of {latest_snap['snapshot_date']})",
+            f"Overdue:                   ₹{overdue_paise//100:,}",
+            "",
+        ]
+    else:
+        lines.append("Outstanding Receivables:   No snapshot imported yet")
+        lines.append("")
+    if latest_stock:
+        lines.append(f"Last Stock Count:          {latest_stock['count_date']}")
+    else:
+        lines.append("Last Stock Count:          No counts yet")
+    lines += [
+        "",
+        "This is an automated summary from the Vardhaman business application.",
+        "Log in to view detailed records.",
+    ]
+    return "\n".join(lines)
+
+
+@app.route("/sales/weekly-review/preview-email")
+@login_required
+@admin_required
+def weekly_email_preview():
+    db = get_db()
+    settings = get_settings()
+    today = today_ist()
+    days_since_monday = today.weekday()
+    monday = today - timedelta(days=days_since_monday)
+    sunday = monday + timedelta(days=6)
+    body = _compose_weekly_email_body(db, settings, monday, sunday)
+    return render_template("weekly_email_preview.html", body=body, monday=monday, sunday=sunday)
+
+
+@app.route("/sales/weekly-review/send-test-email", methods=["POST"])
+@login_required
+@admin_required
+def weekly_email_send_test():
+    """Send a test email to the configured recipients (if SMTP is configured)."""
+    db = get_db()
+    settings = get_settings()
+    if not settings.get("weekly_email_enabled") == "1":
+        flash("Weekly email is disabled in settings.", "error")
+        return redirect(url_for("weekly_email_preview"))
+    recipients_raw = settings.get("weekly_email_recipients", "")
+    recipients = [r.strip() for r in recipients_raw.split(",") if r.strip()]
+    if not recipients:
+        flash("No recipients configured. Add email addresses in Settings.", "error")
+        return redirect(url_for("weekly_email_preview"))
+    today = today_ist()
+    days_since_monday = today.weekday()
+    monday = today - timedelta(days=days_since_monday)
+    sunday = monday + timedelta(days=6)
+    body = _compose_weekly_email_body(db, settings, monday, sunday)
+    smtp_host = os.environ.get("SMTP_HOST")
+    if not smtp_host:
+        flash("SMTP not configured. Email not sent. See Settings for setup.", "warn")
+        return redirect(url_for("weekly_email_preview"))
+    try:
+        import smtplib
+        from email.mime.text import MIMEText
+        smtp_port = int(os.environ.get("SMTP_PORT", "587"))
+        smtp_user = os.environ.get("SMTP_USER")
+        smtp_pass = os.environ.get("SMTP_PASS")
+        smtp_from = os.environ.get("SMTP_FROM", smtp_user)
+        msg = MIMEText(body, "plain", "utf-8")
+        msg["Subject"] = f"[TEST] Weekly Business Summary — {monday.strftime('%d %b %Y')}"
+        msg["From"]    = smtp_from
+        msg["To"]      = ", ".join(recipients)
+        with smtplib.SMTP(smtp_host, smtp_port, timeout=30) as s:
+            s.starttls()
+            if smtp_user and smtp_pass:
+                s.login(smtp_user, smtp_pass)
+            s.sendmail(smtp_from, recipients, msg.as_string())
+        flash(f"Test email sent to {', '.join(recipients)}.", "success")
+        log_audit(db, "weekly_email", None, "test_send", {"recipients": recipients})
+    except Exception as e:
+        flash(f"Email send failed: {type(e).__name__}. Check SMTP settings.", "error")
+    return redirect(url_for("weekly_email_preview"))
 
 
 # ---------------------------------------------------------------------------

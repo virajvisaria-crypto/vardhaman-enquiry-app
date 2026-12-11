@@ -2,11 +2,25 @@
 {% block content %}
 <div class="page-header">
   <h1>Weekly Review</h1>
-  <a href="{{ url_for('sales_page') }}" class="btn">Back to Sales</a>
+  <div style="display:flex;gap:8px">
+    <a href="{{ url_for('weekly_email_preview') }}" class="btn">Preview Email</a>
+    <a href="{{ url_for('sales_page') }}" class="btn">Back to Sales</a>
+  </div>
 </div>
-<p class="muted small">Read-only snapshot of the week: {{ monday.strftime('%d %b') }} - {{ sunday.strftime('%d %b %Y') }}.</p>
 
-{# Priority Actions (same as dashboard) #}
+{# Week selector #}
+<form method="GET" style="margin-bottom:1rem;display:flex;gap:8px;align-items:center">
+  <label>Week starting: <input type="date" name="week_start" value="{{ monday.isoformat() }}"></label>
+  <button type="submit" class="btn">Go</button>
+  <a href="{{ url_for('weekly_review') }}" class="btn">Current Week</a>
+</form>
+
+<p class="muted small">
+  Snapshot: {{ monday.strftime('%d %b') }} – {{ sunday.strftime('%d %b %Y') }}.
+  Confirmed order values are from internal records; invoiced sales are from Tally.
+</p>
+
+{# Priority Actions #}
 {% if priority_actions %}
 <div class="priority-actions" style="margin-bottom:24px">
   <h2 class="sec">Priority Actions</h2>
@@ -20,121 +34,223 @@
 {% endif %}
 
 {# Summary cards #}
-<div class="stats-grid stats-4">
+<div class="stats-grid stats-4" style="margin-bottom:1.5rem">
   <div class="stat-card">
-    <div class="stat-label">New Enquiries</div>
+    <div class="stat-label">New Enquiries This Week</div>
     <div class="stat-value">{{ new_enquiries|length }}</div>
   </div>
   <div class="stat-card">
-    <div class="stat-label">Confirmed This Week</div>
+    <div class="stat-label">Confirmed Orders (This Week)</div>
     <div class="stat-value">{{ confirmed_this_week|length }}</div>
-    <div class="stat-sub">Rs. {{ confirmed_value|inr }}</div>
+    <div class="text-muted" style="font-size:0.8em">₹{{ confirmed_value|inr }}</div>
   </div>
   <div class="stat-card">
-    <div class="stat-label">Follow-ups Completed</div>
-    <div class="stat-value">{{ followups_completed }}</div>
+    <div class="stat-label">Active Pipeline</div>
+    <div class="stat-value">{{ pipeline_count }}</div>
   </div>
-  <div class="stat-card {{ 'stat-card-alert' if lost_this_week|length > 0 }}">
-    <div class="stat-label">Lost This Week</div>
-    <div class="stat-value">{{ lost_this_week|length }}</div>
+  <div class="stat-card {% if comm_pending_count > 0 %}stat-warn{% endif %}">
+    <div class="stat-label">Commissions Pending Approval</div>
+    <div class="stat-value">{{ comm_pending_count }}</div>
+    {% if comm_pending_count > 0 %}<div class="text-muted" style="font-size:0.8em"><a href="{{ url_for('finance_commission') }}">Review →</a></div>{% endif %}
   </div>
 </div>
 
-{# New Enquiries #}
-{% if new_enquiries %}
-<h2 class="sec">New Enquiries</h2>
-<div class="table-wrap">
-  <table class="data-table">
-    <thead><tr><th>Customer</th><th>Company</th><th>Date</th><th>Partner</th><th></th></tr></thead>
-    <tbody>
-      {% for e in new_enquiries %}
-      <tr>
-        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}">{{ e.customer_name }}</a></td>
-        <td>{{ e.company_name or '-' }}</td>
-        <td class="cell-date">{{ e.enquiry_date|fdate }}</td>
-        <td>{{ e.partner_name or '-' }}</td>
-        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="link-quiet">View</a></td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+{# Finance snapshot — visible to all partners #}
+{% if tally_snap_date %}
+<div class="panel" style="margin-bottom:1.5rem">
+  <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:0.75rem">
+    <h2 style="margin:0">Outstanding Receivables</h2>
+    <span class="text-muted" style="font-size:0.85em">Snapshot: {{ tally_snap_date }} · <a href="{{ url_for('finance_hub') }}">Finance →</a></span>
+  </div>
+  <div class="stats-grid stats-4">
+    <div class="stat-card">
+      <div class="stat-label">Total Outstanding</div>
+      <div class="stat-value" style="font-size:1rem">₹{{ tally_outstanding_paise | fmt_inr }}</div>
+    </div>
+    {% if tally_overdue_paise > 0 %}
+    <div class="stat-card stat-warn">
+      <div class="stat-label">Overdue</div>
+      <div class="stat-value" style="font-size:1rem">₹{{ tally_overdue_paise | fmt_inr }}</div>
+    </div>
+    {% endif %}
+  </div>
+  {% if top_overdue_customers %}
+  <details style="margin-top:0.75rem">
+    <summary style="cursor:pointer;font-size:0.85em;color:var(--accent)">Top overdue customers (admin)</summary>
+    <ul style="margin-top:0.5rem;padding-left:1.2rem;font-size:0.85em">
+    {% for c in top_overdue_customers %}
+      <li>{{ c.customer_name_raw }} — ₹{{ c.overdue_paise | fmt_inr }}</li>
+    {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+</div>
+{% else %}
+<p class="text-muted" style="margin-bottom:1rem">No Bills Receivable snapshot. <a href="{{ url_for('finance_import') }}">Import Tally data →</a></p>
+{% endif %}
+
+{# Tally monthly invoiced sales #}
+{% if tally_monthly %}
+<div class="panel" style="margin-bottom:1.5rem">
+  <h2 style="margin-top:0">Tally Invoiced Sales (last 3 months)</h2>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:0.75rem">
+    {% for m in tally_monthly %}
+    <div class="stat-card">
+      <div class="stat-label">{{ m.month }}</div>
+      <div class="stat-value" style="font-size:1rem">₹{{ m.total_paise | fmt_inr }}</div>
+      <div class="text-muted" style="font-size:0.8em">{{ m.voucher_count }} inv.</div>
+    </div>
+    {% endfor %}
+  </div>
 </div>
 {% endif %}
 
-{# Confirmed this week #}
-{% if confirmed_this_week %}
-<h2 class="sec">Confirmed This Week</h2>
-<div class="table-wrap">
-  <table class="data-table">
-    <thead><tr><th>Customer</th><th>Company</th><th>Value</th><th></th></tr></thead>
-    <tbody>
-      {% for e in confirmed_this_week %}
+{# SP target achievement #}
+{% if sp_targets %}
+<div class="panel" style="margin-bottom:1.5rem">
+  <h2 style="margin-top:0">Salesperson Target Achievement (current quarter)</h2>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Salesperson</th><th>Target</th><th>Confirmed Orders</th><th>Achievement</th></tr></thead>
+      <tbody>
+      {% for sp in sp_targets %}
       <tr>
-        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}">{{ e.customer_name }}</a></td>
-        <td>{{ e.company_name or '-' }}</td>
-        <td>Rs. {{ e.val|inr }}</td>
-        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="link-quiet">View</a></td>
+        <td>{{ sp.name }}</td>
+        <td>{% if sp.target_amount %}₹{{ sp.target_amount | int | fmt_inr }}{% else %}<span class="text-muted">Not set</span>{% endif %}</td>
+        <td>₹{{ sp.confirmed_val | int | fmt_inr }}</td>
+        <td>
+          {% if sp.target_amount and sp.target_amount > 0 %}
+          {% set pct = ((sp.confirmed_val * 100) // sp.target_amount) | int %}
+          <span {% if pct >= 100 %}style="color:var(--success)"{% elif pct >= 75 %}style="color:#b45309"{% else %}style="color:var(--danger)"{% endif %}>
+            {{ pct }}%
+          </span>
+          {% else %}—{% endif %}
+        </td>
       </tr>
       {% endfor %}
-    </tbody>
-  </table>
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endif %}
 
-{# Lost this week #}
-{% if lost_this_week %}
-<h2 class="sec">Lost This Week</h2>
-<div class="table-wrap">
-  <table class="data-table">
-    <thead><tr><th>Customer</th><th>Company</th><th>Reason</th><th></th></tr></thead>
-    <tbody>
-      {% for e in lost_this_week %}
+{# Overdue follow-ups #}
+{% if overdue_followups %}
+<div class="panel" style="margin-bottom:1.5rem">
+  <h2 style="margin-top:0;color:var(--danger)">Overdue Follow-ups ({{ overdue_followups|length }})</h2>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Customer</th><th>Company</th><th>Due Date</th><th></th></tr></thead>
+      <tbody>
+      {% for e in overdue_followups %}
       <tr>
-        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}">{{ e.customer_name }}</a></td>
-        <td>{{ e.company_name or '-' }}</td>
-        <td>{{ e.reason_name or '-' }}</td>
+        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="link-quiet">{{ e.customer_name }}</a></td>
+        <td>{{ e.company_name or '—' }}</td>
+        <td class="cell-date" style="color:var(--danger)">{{ e.next_followup_date }}</td>
         <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="link-quiet">View</a></td>
       </tr>
       {% endfor %}
-    </tbody>
-  </table>
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endif %}
 
 {# Upcoming dispatches #}
-{% if tally_snap_date %}
-<h2 class="sec">Tally Finance Snapshot <span class="sec-note">{{ tally_snap_date }} <a href="{{ url_for('finance_hub') }}">details</a></span></h2>
-<div class="stat-row" style="margin-bottom:1rem">
-  <div class="stat-card {% if tally_overdue_paise > 0 %}stat-warn{% endif %}">
-    <div class="stat-value" style="font-size:1.1rem">₹{{ tally_outstanding_paise | fmt_inr }}</div>
-    <div class="stat-label">Total Outstanding</div>
+{% if upcoming_dispatches or overdue_dispatches %}
+<div class="panel" style="margin-bottom:1.5rem">
+  <h2 style="margin-top:0">Dispatch Commitments</h2>
+  {% if overdue_dispatches %}
+  <h3 style="color:var(--danger);font-size:0.9rem;margin:0 0 0.5rem">Overdue ({{ overdue_dispatches|length }})</h3>
+  <div class="table-wrap" style="margin-bottom:1rem">
+    <table class="data-table">
+      <thead><tr><th>Customer</th><th>Product</th><th>Due Date</th></tr></thead>
+      <tbody>
+      {% for d in overdue_dispatches %}
+      <tr>
+        <td>{{ d.customer_name }}</td>
+        <td>{{ d.product_category or 'Product' }}</td>
+        <td class="cell-date" style="color:var(--danger)">{{ d.item_delivery_date }}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
   </div>
-  {% if tally_overdue_paise > 0 %}
-  <div class="stat-card stat-warn">
-    <div class="stat-value" style="font-size:1.1rem">₹{{ tally_overdue_paise | fmt_inr }}</div>
-    <div class="stat-label">Overdue</div>
+  {% endif %}
+  {% if upcoming_dispatches %}
+  <h3 style="font-size:0.9rem;margin:0 0 0.5rem">Upcoming (next 7 days)</h3>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Customer</th><th>Product</th><th>Delivery Date</th></tr></thead>
+      <tbody>
+      {% for d in upcoming_dispatches %}
+      <tr>
+        <td>{{ d.customer_name }}</td>
+        <td>{{ d.product_category or 'Product' }}</td>
+        <td class="cell-date">{{ d.item_delivery_date }}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
   </div>
   {% endif %}
 </div>
 {% endif %}
 
-{% if upcoming_dispatches %}
-<h2 class="sec">Upcoming Dispatches <span class="sec-note">Next 7 days</span></h2>
-<div class="table-wrap">
-  <table class="data-table">
-    <thead><tr><th>Customer</th><th>Product</th><th>Delivery Date</th></tr></thead>
-    <tbody>
-      {% for d in upcoming_dispatches %}
+{# New enquiries this week #}
+{% if new_enquiries %}
+<div class="panel" style="margin-bottom:1.5rem">
+  <h2 style="margin-top:0">New Enquiries This Week</h2>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Customer</th><th>Company</th><th>Date</th><th>Partner</th><th></th></tr></thead>
+      <tbody>
+      {% for e in new_enquiries %}
       <tr>
-        <td>{{ d.customer_name }}</td>
-        <td>{{ d.product_category or 'Product' }}</td>
-        <td class="cell-date">{{ d.item_delivery_date|fdate }}</td>
+        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="link-quiet">{{ e.customer_name }}</a></td>
+        <td>{{ e.company_name or '—' }}</td>
+        <td class="cell-date">{{ e.enquiry_date }}</td>
+        <td>{{ e.partner_name or '—' }}</td>
+        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="link-quiet">View</a></td>
       </tr>
       {% endfor %}
-    </tbody>
-  </table>
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endif %}
+
+{# Lost this week #}
+{% if lost_this_week %}
+<div class="panel" style="margin-bottom:1.5rem">
+  <h2 style="margin-top:0">Lost This Week</h2>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Customer</th><th>Company</th><th>Reason</th><th></th></tr></thead>
+      <tbody>
+      {% for e in lost_this_week %}
+      <tr>
+        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="link-quiet">{{ e.customer_name }}</a></td>
+        <td>{{ e.company_name or '—' }}</td>
+        <td>{{ e.reason_name or '—' }}</td>
+        <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}" class="link-quiet">View</a></td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
+{# Inventory #}
+<div class="panel" style="margin-bottom:1.5rem">
+  <h2 style="margin-top:0">Inventory</h2>
+  {% if latest_stock_count %}
+  <p>Last stock count: <strong>{{ latest_stock_count.count_date }}</strong> · <a href="{{ url_for('inventory_hub') }}">View →</a></p>
+  {% else %}
+  <p class="text-muted">No approved stock counts yet. <a href="{{ url_for('inventory_hub') }}">Go to Inventory →</a></p>
+  {% endif %}
+</div>
 
 <style>
 .priority-actions { display:flex; flex-direction:column; gap:8px; }

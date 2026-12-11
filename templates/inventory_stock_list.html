@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Stock Count History</h1>
+  <div style="display:flex;gap:8px">
+    <a href="{{ url_for('inventory_stock_add') }}" class="btn btn-primary">New Count</a>
+    <a href="{{ url_for('inventory_hub') }}" class="btn">← Inventory</a>
+  </div>
+</div>
+{% if counts %}
+<div class="table-wrap">
+  <table class="data-table">
+    <thead>
+      <tr><th>Date</th><th>Status</th><th>Materials</th><th>Notes</th><th>Submitted By</th><th>Approved By</th></tr>
+    </thead>
+    <tbody>
+    {% for c in counts %}
+    <tr>
+      <td><a href="{{ url_for('inventory_stock_detail', cid=c.id) }}" class="link-quiet">{{ c.count_date }}</a></td>
+      <td>
+        {% if c.status == 'approved' %}<span class="badge badge-success">Approved</span>
+        {% else %}<span class="badge badge-muted">Draft</span>{% endif %}
+      </td>
+      <td>{{ c.mat_count }}</td>
+      <td class="text-muted">{{ c.notes or '—' }}</td>
+      <td>{{ c.submitted_name or '—' }}</td>
+      <td>{{ c.approved_name or '—' }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p class="empty-state">No stock counts yet. <a href="{{ url_for('inventory_stock_add') }}">Add the first count.</a></p>
+{% endif %}
+{% endblock %}

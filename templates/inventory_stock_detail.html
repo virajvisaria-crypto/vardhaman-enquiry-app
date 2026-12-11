@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Stock Count — {{ count.count_date }}</h1>
+  <div style="display:flex;gap:8px">
+    <a href="{{ url_for('inventory_stock_download', cid=count.id) }}" class="btn">Download XLSX</a>
+    <a href="{{ url_for('inventory_stock_list') }}" class="btn">← All Counts</a>
+  </div>
+</div>
+
+<div class="two-panel">
+  <div class="panel-main">
+    {% if items %}
+    <div class="table-wrap">
+      <table class="data-table" style="font-size:0.85em">
+        <thead>
+          <tr>
+            <th>Material</th><th>Grade</th><th>Category</th>
+            <th>Sealed Pkgs</th><th>Packed Stock (kg)</th>
+            <th>Open Drums</th><th>Open Stock (kg)</th>
+            <th>Colour Mixed (kg)</th><th>Loose (kg)</th>
+            <th>Total Known (kg)</th><th>Rate (₹/kg)</th><th>Valuation (₹)</th>
+          </tr>
+        </thead>
+        <tbody>
+        {% for entry in items %}
+        {% set r = entry.row %}
+        {% set c = entry.calc %}
+        <tr>
+          <td>{{ r.mat_name }}</td>
+          <td>{{ r.grade or '—' }}</td>
+          <td>{{ r.category or '—' }}</td>
+          <td>{{ c.sealed_packages }}</td>
+          <td>
+            {% if c.packed_kg is not none %}{{ "%.3f"|format(c.packed_kg) }}
+            {% else %}<span class="text-muted" title="Net weight per package not configured">{{ c.sealed_packages }} pkg (wt unknown)</span>{% endif %}
+          </td>
+          <td>{{ entry.drums|length }}</td>
+          <td>{{ "%.3f"|format(c.open_kg) }}</td>
+          <td>{{ "%.3f"|format(c.mixed_kg) }}{% if r.colour_label %} <span class="badge badge-muted">{{ r.colour_label }}</span>{% endif %}</td>
+          <td>{{ "%.3f"|format(c.loose_kg) }}</td>
+          <td>
+            {{ "%.3f"|format(c.total_kg) }}
+            {% if not c.total_complete %}<span class="text-muted" style="font-size:0.8em"> (incomplete)</span>{% endif %}
+          </td>
+          <td>
+            {% if c.rate %}{{ "%.2f"|format(c.rate) }}{% else %}<span class="text-muted">—</span>{% endif %}
+          </td>
+          <td>
+            {% if c.valuation is not none %}₹{{ "%.0f"|format(c.valuation) }}
+            {% else %}<span class="text-muted">unavailable</span>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="empty-state">No material entries in this count.</p>
+    {% endif %}
+  </div>
+
+  <div class="panel-side">
+    <section>
+      <h2 class="sec">Details</h2>
+      <table class="data-table">
+        <tr><th>Date</th><td>{{ count.count_date }}</td></tr>
+        <tr><th>Status</th><td>
+          {% if count.status == 'approved' %}<span class="badge badge-success">Approved</span>
+          {% else %}<span class="badge badge-muted">Draft</span>{% endif %}
+        </td></tr>
+        <tr><th>Submitted By</th><td>{{ count.submitted_name or '—' }}</td></tr>
+        {% if count.approved_name %}
+        <tr><th>Approved By</th><td>{{ count.approved_name }}</td></tr>
+        <tr><th>Approved At</th><td>{{ count.approved_at[:10] if count.approved_at else '—' }}</td></tr>
+        {% endif %}
+        {% if count.notes %}<tr><th>Notes</th><td>{{ count.notes }}</td></tr>{% endif %}
+      </table>
+    </section>
+    {% if count.status == 'draft' and is_admin %}
+    <section style="margin-top:16px">
+      <form method="POST" action="{{ url_for('inventory_stock_approve', cid=count.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-primary" style="width:100%">Approve Stock Count</button>
+      </form>
+    </section>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

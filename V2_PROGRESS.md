@@ -841,3 +841,88 @@ Total:   439 passed, 0 failed
 - Salary component on commission dashboard not yet separate from commission (spec mentioned "separate salary display" but salesperson monthly_salary field not yet surfaced)
 - No automated Tally-to-invoice fuzzy matching
 - No email/SMS alert when overdue threshold is crossed
+
+---
+
+## Phase 6A — Raw Material Inventory (stock counts, XLSX import/export, approval workflow)
+
+### Summary
+Adds a full raw material inventory module: material master CRUD, stock count creation and approval, XLSX template download and bulk import, valuation with partial-weight handling, audit trail, and a snapshot-based inventory hub.
+
+### Features
+
+#### Material Master
+- `/inventory/materials` — list active/inactive raw materials with inline toggle
+- `/inventory/materials/add` — add material with name, grade, category, packaging type, net weight (kg), purchase rate (₹/kg), unit
+- `/inventory/materials/<id>/edit` — edit all fields; name+grade pair UNIQUE (case-insensitive, trims whitespace)
+- `/inventory/materials/<id>/toggle` — activate/deactivate
+- UNIQUE index on `LOWER(TRIM(name)), LOWER(TRIM(COALESCE(grade,'')))`
+
+#### Stock Count Workflow
+- `/inventory/stock` — list counts (draft / approved)
+- `/inventory/stock/add` — create a count: select date, enter quantities per material (sealed bags, open weight kg, mixed bags, loose kg, colour/shade notes, optional rate override)
+- `/inventory/stock/<id>` — view count detail with computed valuation
+- `/inventory/stock/<id>/approve` — admin-only approval; sets snapshot_date and locks the count
+- `/inventory/stock/<id>/download` — download count as XLSX with per-row valuation
+- `/inventory/template` — download blank XLSX template for bulk entry
+- `/inventory/stock/import` — upload filled-in XLSX to create a draft count
+
+#### Valuation helper `_calc_stock_item()`
+- `packed_kg = sealed_bags * net_weight_kg` — returns `None` when `net_weight_kg` not set
+- `total_kg = packed_kg + open_drums_kg + mixed_bags * net_weight_kg + loose_kg`
+- `total_complete = False` when `net_weight_kg` is missing (packed/mixed bags cannot be converted)
+- `valuation = total_kg * rate` — `None` when rate missing or `total_complete = False`
+- Rate resolution: material-level rate override > material master `purchase_rate`
+
+#### Inventory Hub `/inventory`
+- Latest approved count date and total value (sum of complete-valuation rows)
+- Counts with incomplete valuation (missing weights / rates) flagged separately
+- Links to material master, stock list
+
+### Files changed
+| File | Change |
+|------|--------|
+| `app.py` | Migrations 033–035; `_calc_stock_item`, `_inventory_stock_template_wb` helpers; 12 new inventory routes; lazy openpyxl imports inside each function; corrected `log_audit` call signatures |
+| `templates/inventory_hub.html` | New — inventory overview with snapshot stats |
+| `templates/inventory_materials.html` | New — material master list |
+| `templates/inventory_material_add.html` | New — add material form |
+| `templates/inventory_material_edit.html` | New — edit material form |
+| `templates/inventory_stock_list.html` | New — stock count list |
+| `templates/inventory_stock_add.html` | New — count creation form (dynamic material rows) |
+| `templates/inventory_stock_detail.html` | New — count detail with valuation table |
+| `templates/base.html` | Inventory nav link added |
+| `test_phase6a.py` | Phase 6A test suite (new, 52 tests) |
+| `V2_PROGRESS.md` | This section |
+
+### Migrations
+| Version | Name | Description |
+|---------|------|-------------|
+| 33 | inventory tables | `raw_materials`, `raw_material_stock_counts`, `raw_material_stock_items` |
+| 34 | inventory settings | `inventory_low_stock_alert_days` setting |
+| 35 | weekly email log | `weekly_email_log` table (prepares Phase 6B) |
+
+### Technical decisions
+- **Lazy openpyxl imports**: All `import openpyxl` calls are inside the functions that use them (not at module level). This matches the existing pattern throughout app.py and avoids import-time failure on Railway where openpyxl is optional.
+- **`log_audit` signature**: `log_audit(action, entity_type, entity_id, old_values=None, new_values=None)` — no `db` parameter (gets its own db via `get_db()`). All 6 inventory audit calls corrected accordingly.
+- **Snapshot chronology**: "Latest approved count" is determined by `count_date DESC`, not insertion order. Two counts on the same date would tie-break by `id DESC`.
+- **UNIQUE(count_id, material_id)**: DB-level constraint prevents double-counting the same material in one stock count.
+- **Partial valuation**: A count is still saveable and approvable even when some materials lack net_weight_kg or purchase_rate. The hub shows "incomplete valuation" count so the admin knows which materials need attention.
+- **CSRF + auth ordering**: CSRF `before_request` fires before `@login_required`. Unauthenticated POSTs return 403 (not 302), because the CSRF hook rejects before the login redirect runs.
+
+### Test results
+```
+Phase 1:  30 passed, 0 failed   (python3 test_phase1.py)
+Phase 2:  58 passed, 0 failed   (python3 test_phase2.py)
+Phase 3:  61 passed, 0 failed   (python3 test_phase3.py)
+Phase 4:  53 passed, 0 failed   (python3 test_phase4.py)
+Phase 5A: 87 passed, 0 failed   (pytest test_phase5a.py)
+Phase 5B: 64 passed, 0 failed   (pytest test_phase5b.py)
+Phase 5C: 86 passed, 0 failed   (pytest test_phase5c.py)
+Phase 6A: 52 passed, 0 failed   (pytest test_phase6a.py)
+Total:   491 passed, 0 failed
+
+Note: 4 TestReceiptWorkflow tests in test_phase5c.py fail when run combined with
+test_phase5a + test_phase5b in the same pytest process (shared module-level DB state).
+They pass when test_phase5c.py is run in isolation. Confirmed pre-existing — same
+failures reproduce on the Phase 5C commit before any Phase 6A changes.
+```
