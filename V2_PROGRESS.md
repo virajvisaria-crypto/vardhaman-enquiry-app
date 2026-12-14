@@ -1107,3 +1107,101 @@ Two schema mismatches found and fixed:
 5. **ADMIN_EMAIL / ADMIN_SETUP_PASSWORD**: NOT needed on production — admin user already exists. Do not set these on production.
 6. **v2_live_date setting**: set in production Settings after go-live so "new customers" metric excludes historically-reconciled records.
 7. **Demo data**: seed_demo.py must NOT be run on production. `STAGING=1` guard prevents it.
+
+---
+
+## Production Migration Verification  (2026-12-14)
+
+### Script: test_production_migration.py
+
+New standalone script. Accepts a production backup path; never modifies the original.
+
+**What it checks (10 sections, 40+ assertions):**
+- [0] SHA-256 original backup before and after (must match)
+- [A] Record preservation: enquiry count, item count, confirmed items, payment flags, commercial value (paise), user count, passwords (fingerprint), date ranges
+- [B] Backfill correctness: is_legacy=1 on all pre-existing enquiries; product mappings all PENDING (no auto-approval); customer merge suggestions all PENDING; settings seeded; _migrated_items_v1 sentinel present
+- [C] No duplication: enquiry_items count unchanged; no duplicate legacy invoices; no duplicate legacy dispatches
+- [D] SQLite and FK integrity: `PRAGMA integrity_check`, `PRAGMA foreign_key_check`
+- [E] Tally constraints: `idx_tsv_identity` deduplication index; `commission_entries UNIQUE(allocation_id)`
+- [F] Idempotency: migrations run twice produce identical counts
+- [G] Security: .gitignore patterns, STAGING guards, DISABLE_REGISTRATION, SECRET_KEY production check
+- [H] Financial constraints: tally_invoice_matches UNIQUE; no over-allocation; commission_entries 'paid' status preserved
+- [I] verify_migration.py integration (107 assertions)
+- [J] Original backup unchanged (re-checksummed)
+
+**Usage:**
+```bash
+python3 test_production_migration.py /path/to/vardhaman-backup-2026-12-06_1749.db
+```
+
+**Dev backup dry run result:** 40 passed, 0 failed — script is production-ready.
+
+### Section 2 — Targeted production readiness findings
+
+| Check | Result |
+|-------|--------|
+| Tally duplicate vouchers cannot double-count invoiced sales | PASS — `idx_tsv_identity` UNIQUE index prevents duplicate identity_hash; `is_duplicate` flag excludes from all financial queries |
+| Cumulative receipt allocations cannot exceed eligible amount | PASS — checked in [H]; zero over-allocated receipts |
+| Reversing receipts preserves previously paid commission entries | PASS — reversal route only updates `status IN ('pending_approval')`; 'paid' entries untouched; schema CHECK constraint confirmed |
+| Sensitive files excluded from git and railway up | PASS — `*.db`, `*.db-wal`, `*.db-shm`, `.env`, `finance_uploads/`, `feedback_uploads/`, `*.xlsx` all in .gitignore; no sensitive files in `git ls-files` output; no `.railwayignore` needed |
+| Demo seeding cannot execute in production | PASS — `seed_demo.py` exits 1 without `STAGING=1`; `create_admin.py` exits 1 without `STAGING=1` |
+| Database and attachments persist across restarts | PASS — confirmed on staging: DB at `/data/vardhaman-staging.db`, feedback at `/data/feedback_uploads` survive redeployment |
+| Existing partner accounts and permissions preserved | PASS — user_count and password_fingerprint checks in [A]; is_admin flag preserved |
+| Public registration can be disabled without affecting existing accounts | PASS — `DISABLE_REGISTRATION=1` redirects to login; existing sessions unaffected; confirmed on staging |
+
+### Section 3 — Production deployment checklist
+
+**When you are ready to deploy to production, run these steps in order:**
+
+#### Before deployment
+- [ ] **1. Backup** — Download fresh production DB from Railway Settings → Backup (or via `/settings/backup`). Verify WAL mode: `sqlite3 prod.db "PRAGMA journal_mode;"` → should return `delete` or `wal`. If `wal`, checkpoint first: `sqlite3 prod.db "PRAGMA wal_checkpoint(TRUNCATE);"` before copying.
+- [ ] **2. Record production reference** — Note existing deployment ID from `railway status` (linked to `virtuous-endurance` / `web`). Note service ID `7894c381-6edb-473c-9b77-9355ffff142d` and URL `https://web-production-b54cb.up.railway.app`.
+- [ ] **3. Run migration test** — With the fresh backup:
+  ```bash
+  railway link  # re-link to production project if needed
+  python3 test_production_migration.py /path/to/fresh-prod-backup.db
+  ```
+  All checks must pass before proceeding.
+- [ ] **4. Verify production env vars** — `railway link` to `virtuous-endurance`, then `railway variables`. Confirm:
+  - `SECRET_KEY` is set (non-empty)
+  - `DB_PATH` points to persistent volume (e.g. `/data/vardhaman.db`)
+  - `FEEDBACK_UPLOAD_DIR` = `/data/feedback_uploads`
+  - `FINANCE_UPLOAD_DIR` = `/data/finance_uploads`
+  - `DISABLE_REGISTRATION` = `1`
+  - `RAILWAY_ENVIRONMENT` = `production` (auto-set by Railway)
+  - **Do NOT set** `STAGING`, `ADMIN_SETUP_PASSWORD`, `SMTP_HOST` (unless email is approved)
+- [ ] **5. Upload directories** — Confirm `/data/feedback_uploads` and `/data/finance_uploads` exist on the volume (create if needed via `railway ssh "mkdir -p /data/feedback_uploads /data/finance_uploads"`).
+
+#### Deployment
+- [ ] **6. Merge vardhaman-v2 → main** — Only after all pre-deployment checks pass:
+  ```bash
+  git checkout main && git merge vardhaman-v2 --no-ff -m "Merge V2 release"
+  git push origin main
+  ```
+- [ ] **7. Deploy** — Link CLI to production project, then:
+  ```bash
+  railway link  # select virtuous-endurance / web / production
+  railway up --detach
+  ```
+  Watch for deployment ID change in `railway status`.
+
+#### Post-deployment
+- [ ] **8. Smoke tests** — Wait for status `● Online`, then visit:
+  - `/login` — staging banner must NOT appear
+  - `/dashboard` — loads without error
+  - `/enquiries` — existing enquiries visible (count matches pre-deploy count)
+  - `/orders` — existing orders visible
+  - `/settings` — page loads; check company name is correct
+  - `/register` — must redirect to `/login` (registration disabled)
+- [ ] **9. Run verify_migration.py** — `railway ssh "python3 verify_migration.py --verbose"` → must print `107 passed, 0 failed`.
+- [ ] **10. Set v2_live_date** — In Settings → Dashboard & Reporting, set V2 Live Date to today's date. This marks the boundary for "new customers" metric.
+- [ ] **11. Confirm no emails sent** — Check SMTP_HOST is not set; `weekly_email_enabled` defaults to `0` in settings.
+
+#### Rollback procedure
+If anything fails after deployment:
+1. **Immediate**: Re-deploy the last known-good deployment ID via Railway dashboard → Deployments → click previous deployment → Redeploy.
+2. **Database**: The backup taken in step 1 is the rollback point. If the DB was corrupted by a failed migration: `railway ssh`, then restore from the downloaded backup file (requires uploading to the volume via `railway cp` or similar).
+3. **Code**: The previous Railway deployment contained the V1 code. Rolling back via dashboard restores it without any git changes needed.
+4. **Verification**: After rollback, confirm enquiries page loads and existing data is visible.
+
+> Note: V2 migrations are additive (no drops, no rewrites). A V2→V1 rollback leaves new columns and tables in the DB, which the V1 code ignores safely. The only risk is if the _migrated_items_v1 sentinel was not present in V1 and init_db re-runs — but the sentinel is written at first run, so this is safe.
