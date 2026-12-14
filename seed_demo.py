@@ -507,9 +507,9 @@ exists = conn.execute(
 if not exists:
     conn.execute(
         """INSERT INTO tally_customer_match_suggestions
-           (tally_name_raw, tally_name_normalized, suggested_customer_id, similarity_score, status, created_at)
-           VALUES (?,?,?,?,?,?)""",
-        ("DELTA SEALS GASKETS", "delta seals gaskets", c4, 0.82, "pending", ts),
+           (tally_name_raw, tally_name_normalized, suggested_customer_id, confidence, similarity_score, status, created_at)
+           VALUES (?,?,?,?,?,?,?)""",
+        ("DELTA SEALS GASKETS", "delta seals gaskets", c4, "fuzzy", 0.82, "pending", ts),
     )
     conn.commit()
     print("  Customer match suggestion: DELTA SEALS GASKETS → Delta Seals & Gaskets (pending)")
