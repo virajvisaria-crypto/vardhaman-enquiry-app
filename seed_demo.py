@@ -332,25 +332,21 @@ if conf_item:
 
 
 # ── 8. Invoices ───────────────────────────────────────────────────────────────
-def _make_invoice(enq_id, item_id, inv_no, inv_date, amount):
+def _make_invoice(enq_id, inv_no, inv_date, amount):
     exists = conn.execute(
         "SELECT id FROM invoices WHERE invoice_number=?", (inv_no,)
     ).fetchone()
     if not exists:
         conn.execute(
-            "INSERT INTO invoices (enquiry_id, enquiry_item_id, invoice_number, invoice_date, amount, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
-            (enq_id, item_id, inv_no, inv_date, amount, ts, ts),
+            "INSERT INTO invoices (enquiry_id, invoice_number, invoice_date, invoice_amount, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+            (enq_id, inv_no, inv_date, amount, ts, ts),
         )
     conn.commit()
 
-conf_enq_item = conn.execute(
-    "SELECT id FROM enquiry_items WHERE enquiry_id=? LIMIT 1", (enq_ids["confirmed"],)
-).fetchone()
-if conf_enq_item:
-    _make_invoice(enq_ids["confirmed"], conf_enq_item["id"],
-                  "INV-DEMO-001", str(today - timedelta(days=18)), 2 * 6200.0 * 1.18)
-    _make_invoice(enq_ids["confirmed"], conf_enq_item["id"],
-                  "INV-DEMO-002", str(today - timedelta(days=5)),  2 * 6200.0 * 1.18)
+_make_invoice(enq_ids["confirmed"],
+              "INV-DEMO-001", str(today - timedelta(days=18)), 2 * 6200.0 * 1.18)
+_make_invoice(enq_ids["confirmed"],
+              "INV-DEMO-002", str(today - timedelta(days=5)),  2 * 6200.0 * 1.18)
 print("  Invoices: INV-DEMO-001, INV-DEMO-002")
 
 
