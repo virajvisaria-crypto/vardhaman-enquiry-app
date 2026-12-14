@@ -1064,3 +1064,46 @@ Phase 6B: 41 passed, 0 failed   (pytest test_phase6b.py)
 Phase 7:  19 passed, 0 failed   (pytest test_phase7.py) + 52 subtests
 Total:   551 passed, 0 failed
 ```
+
+---
+
+## Staging Deployment  (2026-12-14)
+
+### Environment
+- **Project**: Vardhaman V2 Staging (Railway)
+- **URL**: https://vardhaman-v2-staging-production.up.railway.app
+- **Deployed commit**: f34b9ae (seed_demo.py fixes; base: 842d78d Phase 7)
+- **Deployment ID**: 96e6a242-ffa1-42ac-8087-998fb3ce2784
+- **DB**: `/data/vardhaman-staging.db` (Railway persistent volume)
+- **Feedback uploads**: `/data/feedback_uploads` (persistent volume)
+- **Finance uploads**: `/data/finance_uploads` (persistent volume)
+
+### Steps completed
+1. **Linked and deployed** — `railway up` from `vardhaman-v2` branch; deployment `96e6a242` went Online
+2. **Admin created** — `railway ssh "python3 create_admin.py"` created Staging Admin account
+3. **ADMIN_SETUP_PASSWORD removed** — deleted from Railway env vars immediately after admin creation
+4. **Demo data seeded** — `railway ssh "python3 seed_demo.py"` completed successfully:
+   - 2 salespeople, 4 customers, 5 enquiries (qualified/confirmed/lost), follow-ups, quotations (v1 sent + v2 draft)
+   - 1 confirmed order with partial dispatch (2 of 4), 2 invoices
+   - 6 Tally sales vouchers (approved batch), 1 Bills Receivable snapshot with 5 items (overdue range)
+   - 1 customer match suggestion (pending), 2 payment receipts (1 approved, 1 pending), commission entries
+   - 3 feedback records with synthetic PNG screenshots
+5. **verify_migration.py**: 107 passed, 0 failed (all 35 migrations, all tables, indexes, settings, financial and inventory integrity)
+6. **Smoke tests**: 22/22 pages pass (dashboard, enquiries, orders, followups, sales, inventory, finance, masters, settings, feedback, reconcile)
+7. **Registration disabled**: `DISABLE_REGISTRATION=1` — `/register` returns 302 → `/login`
+8. **Email sending disabled**: `SMTP_HOST` not set — no emails can be sent from staging
+9. **Production confirmed untouched**: `https://web-production-b54cb.up.railway.app` running independently, no staging banner
+
+### seed_demo.py fixes applied during staging
+Two schema mismatches found and fixed:
+1. `invoices` table uses `invoice_amount` (not `amount`); no `enquiry_item_id` column
+2. `tally_customer_match_suggestions` requires `confidence TEXT NOT NULL`
+
+### Remaining production release blockers
+1. **Migration test against real production DB**: mandatory before go-live (Phase 4 requirement). Get a fresh production DB copy, run all migrations, verify enquiry counts, confirmed items, invoice backfill, product mapping quality.
+2. **SECRET_KEY**: production `SECRET_KEY` env var must already be set (confirmed it is in the existing production deployment).
+3. **Feedback and finance upload volume paths**: must be set to Railway persistent volume paths on production (`/data/feedback_uploads`, `/data/finance_uploads`).
+4. **Weekly email**: configure `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` on production if email reporting is needed at launch.
+5. **ADMIN_EMAIL / ADMIN_SETUP_PASSWORD**: NOT needed on production — admin user already exists. Do not set these on production.
+6. **v2_live_date setting**: set in production Settings after go-live so "new customers" metric excludes historically-reconciled records.
+7. **Demo data**: seed_demo.py must NOT be run on production. `STAGING=1` guard prevents it.
