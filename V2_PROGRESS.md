@@ -1144,6 +1144,10 @@ python3 test_production_migration.py /path/to/vardhaman-backup-2026-12-06_1749.d
 - verify_migration.py: 107 passed, 0 failed; second idempotency pass: all 9 counts unchanged
 - Original backup SHA-256 unchanged; working copy deleted
 
+**Fresh backup run (2026-12-19):** 46 passed, 0 failed — against `vardhaman-backup-2026-12-18_2357.db`.
+- SHA-256 identical to Dec-6 backup — production DB unchanged (no new data added since 2026-11-21)
+- All 46 checks pass; working copy deleted; original untouched
+
 ### Section 2 — Targeted production readiness findings
 
 | Check | Result |
@@ -1164,33 +1168,37 @@ python3 test_production_migration.py /path/to/vardhaman-backup-2026-12-06_1749.d
 #### Before deployment
 - [ ] **1. Backup** — Download fresh production DB from Railway Settings → Backup (or via `/settings/backup`). Verify WAL mode: `sqlite3 prod.db "PRAGMA journal_mode;"` → should return `delete` or `wal`. If `wal`, checkpoint first: `sqlite3 prod.db "PRAGMA wal_checkpoint(TRUNCATE);"` before copying.
 - [ ] **2. Record production reference** — Note existing deployment ID from `railway status` (linked to `virtuous-endurance` / `web`). Note service ID `7894c381-6edb-473c-9b77-9355ffff142d` and URL `https://web-production-b54cb.up.railway.app`.
-- [x] **3. Run migration test** — Completed 2026-12-18 against `vardhaman-backup-2026-12-06_1749.db`: **46 passed, 0 failed** (250 enquiries, 507 items, 353 confirmed, 4 users, 104 invoices — all preserved; verify_migration 107/107). **Re-run on deployment day with the fresh backup taken in step 1** to cover any new enquiries created since Dec 6:
+- [x] **3. Run migration test** — Re-run 2026-12-19 against `vardhaman-backup-2026-12-18_2357.db` (fresh): **46 passed, 0 failed**. SHA-256 identical to Dec-6 backup — no new data since 2026-11-21. All records preserved; verify_migration 107/107. **Migration test is complete.**
+- [ ] **4. Set missing production env vars** — Verified 2026-12-19. Current production variables status:
+  - ✅ `SECRET_KEY` — SET (existing production value, unchanged)
+  - ✅ `DB_PATH` = `/data/vardhaman.db` — correct
+  - ✅ `RAILWAY_ENVIRONMENT` = `production` — auto-set
+  - ✅ `STAGING` — ABSENT (correct — must not be set)
+  - ✅ `ADMIN_SETUP_PASSWORD` — ABSENT (correct — admin already exists)
+  - ✅ `SMTP_HOST` — ABSENT (email disabled, correct)
+  - ❌ `FEEDBACK_UPLOAD_DIR` — **NOT SET** — must add `/data/feedback_uploads`
+  - ❌ `FINANCE_UPLOAD_DIR` — **NOT SET** — must add `/data/finance_uploads`
+  - ❌ `DISABLE_REGISTRATION` — **NOT SET** — must add `1`
+  
+  Add via Railway dashboard (virtuous-endurance → web → Variables) or:
   ```bash
-  python3 test_production_migration.py /path/to/fresh-prod-backup.db
+  railway variables --set "FEEDBACK_UPLOAD_DIR=/data/feedback_uploads"
+  railway variables --set "FINANCE_UPLOAD_DIR=/data/finance_uploads"
+  railway variables --set "DISABLE_REGISTRATION=1"
   ```
-  All checks must pass before proceeding.
-- [ ] **4. Verify production env vars** — `railway link` to `virtuous-endurance`, then `railway variables`. Confirm:
-  - `SECRET_KEY` is set (non-empty)
-  - `DB_PATH` points to persistent volume (e.g. `/data/vardhaman.db`)
-  - `FEEDBACK_UPLOAD_DIR` = `/data/feedback_uploads`
-  - `FINANCE_UPLOAD_DIR` = `/data/finance_uploads`
-  - `DISABLE_REGISTRATION` = `1`
-  - `RAILWAY_ENVIRONMENT` = `production` (auto-set by Railway)
-  - **Do NOT set** `STAGING`, `ADMIN_SETUP_PASSWORD`, `SMTP_HOST` (unless email is approved)
-- [ ] **5. Upload directories** — Confirm `/data/feedback_uploads` and `/data/finance_uploads` exist on the volume (create if needed via `railway ssh "mkdir -p /data/feedback_uploads /data/finance_uploads"`).
+  **Setting vars does NOT trigger a redeployment.** Set all 3 before merging to main.
+- [ ] **5. Upload directories** — Create on production volume before deployment:
+  ```bash
+  railway ssh "mkdir -p /data/feedback_uploads /data/finance_uploads"
+  ```
 
 #### Deployment
-- [ ] **6. Merge vardhaman-v2 → main** — Only after all pre-deployment checks pass:
+- [ ] **6. Merge vardhaman-v2 → main and push** — Only after all pre-deployment checks pass. **Pushing to main automatically triggers Railway production deployment** (GitHub-connected service, confirmed 2026-12-19). No separate `railway up` needed or desired:
   ```bash
   git checkout main && git merge vardhaman-v2 --no-ff -m "Merge V2 release"
   git push origin main
   ```
-- [ ] **7. Deploy** — Link CLI to production project, then:
-  ```bash
-  railway link  # select virtuous-endurance / web / production
-  railway up --detach
-  ```
-  Watch for deployment ID change in `railway status`.
+  Railway begins deploying immediately on the push. Watch `railway deployment list` for the new deployment ID.
 
 #### Post-deployment
 - [ ] **8. Smoke tests** — Wait for status `● Online`, then visit:
