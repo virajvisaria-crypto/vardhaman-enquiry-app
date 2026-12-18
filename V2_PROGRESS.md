@@ -1136,6 +1136,14 @@ python3 test_production_migration.py /path/to/vardhaman-backup-2026-12-06_1749.d
 
 **Dev backup dry run result:** 40 passed, 0 failed — script is production-ready.
 
+**Production backup run (2026-12-18):** 46 passed, 0 failed — against `vardhaman-backup-2026-12-06_1749.db`.
+- Production DB: 250 enquiries, 507 items, 353 confirmed items, 4 users, 104 legacy invoice refs
+- All 35 migrations applied; all records preserved exactly (counts, values, passwords, dates)
+- invoice_backfill: 104 → 104 legacy invoices; dispatch_backfill: 353 → 353 records
+- is_legacy backfill: all 250 enquiries marked; 45 product mappings all PENDING (not auto-approved)
+- verify_migration.py: 107 passed, 0 failed; second idempotency pass: all 9 counts unchanged
+- Original backup SHA-256 unchanged; working copy deleted
+
 ### Section 2 — Targeted production readiness findings
 
 | Check | Result |
@@ -1156,9 +1164,8 @@ python3 test_production_migration.py /path/to/vardhaman-backup-2026-12-06_1749.d
 #### Before deployment
 - [ ] **1. Backup** — Download fresh production DB from Railway Settings → Backup (or via `/settings/backup`). Verify WAL mode: `sqlite3 prod.db "PRAGMA journal_mode;"` → should return `delete` or `wal`. If `wal`, checkpoint first: `sqlite3 prod.db "PRAGMA wal_checkpoint(TRUNCATE);"` before copying.
 - [ ] **2. Record production reference** — Note existing deployment ID from `railway status` (linked to `virtuous-endurance` / `web`). Note service ID `7894c381-6edb-473c-9b77-9355ffff142d` and URL `https://web-production-b54cb.up.railway.app`.
-- [ ] **3. Run migration test** — With the fresh backup:
+- [x] **3. Run migration test** — Completed 2026-12-18 against `vardhaman-backup-2026-12-06_1749.db`: **46 passed, 0 failed** (250 enquiries, 507 items, 353 confirmed, 4 users, 104 invoices — all preserved; verify_migration 107/107). **Re-run on deployment day with the fresh backup taken in step 1** to cover any new enquiries created since Dec 6:
   ```bash
-  railway link  # re-link to production project if needed
   python3 test_production_migration.py /path/to/fresh-prod-backup.db
   ```
   All checks must pass before proceeding.
