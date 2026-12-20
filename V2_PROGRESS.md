@@ -1163,60 +1163,34 @@ python3 test_production_migration.py /path/to/vardhaman-backup-2026-12-06_1749.d
 
 ### Section 3 — Production deployment checklist
 
-**When you are ready to deploy to production, run these steps in order:**
-
 #### Before deployment
-- [ ] **1. Backup** — Download fresh production DB from Railway Settings → Backup (or via `/settings/backup`). Verify WAL mode: `sqlite3 prod.db "PRAGMA journal_mode;"` → should return `delete` or `wal`. If `wal`, checkpoint first: `sqlite3 prod.db "PRAGMA wal_checkpoint(TRUNCATE);"` before copying.
-- [ ] **2. Record production reference** — Note existing deployment ID from `railway status` (linked to `virtuous-endurance` / `web`). Note service ID `7894c381-6edb-473c-9b77-9355ffff142d` and URL `https://web-production-b54cb.up.railway.app`.
-- [x] **3. Run migration test** — Re-run 2026-12-19 against `vardhaman-backup-2026-12-18_2357.db` (fresh): **46 passed, 0 failed**. SHA-256 identical to Dec-6 backup — no new data since 2026-11-21. All records preserved; verify_migration 107/107. **Migration test is complete.**
-- [ ] **4. Set missing production env vars** — Verified 2026-12-19. Current production variables status:
-  - ✅ `SECRET_KEY` — SET (existing production value, unchanged)
-  - ✅ `DB_PATH` = `/data/vardhaman.db` — correct
-  - ✅ `RAILWAY_ENVIRONMENT` = `production` — auto-set
-  - ✅ `STAGING` — ABSENT (correct — must not be set)
-  - ✅ `ADMIN_SETUP_PASSWORD` — ABSENT (correct — admin already exists)
-  - ✅ `SMTP_HOST` — ABSENT (email disabled, correct)
-  - ❌ `FEEDBACK_UPLOAD_DIR` — **NOT SET** — must add `/data/feedback_uploads`
-  - ❌ `FINANCE_UPLOAD_DIR` — **NOT SET** — must add `/data/finance_uploads`
-  - ❌ `DISABLE_REGISTRATION` — **NOT SET** — must add `1`
-  
-  Add via Railway dashboard (virtuous-endurance → web → Variables) or:
-  ```bash
-  railway variables --set "FEEDBACK_UPLOAD_DIR=/data/feedback_uploads"
-  railway variables --set "FINANCE_UPLOAD_DIR=/data/finance_uploads"
-  railway variables --set "DISABLE_REGISTRATION=1"
-  ```
-  **Setting vars does NOT trigger a redeployment.** Set all 3 before merging to main.
-- [ ] **5. Upload directories** — Create on production volume before deployment:
-  ```bash
-  railway ssh "mkdir -p /data/feedback_uploads /data/finance_uploads"
-  ```
+- [x] **1. Backup** — `vardhaman-backup-2026-12-20_1103.db` downloaded via `/settings/backup` (SQLite online backup API). SHA-256: `e03448273c334f8a2ec22ab6107ae20bf106e0fba48fe2423089a5c2e1c6e44e`.
+- [x] **2. Record production reference** — V1 rollback deployment ID: `9b664f4b`. Service ID: `7894c381-6edb-473c-9b77-9355ffff142d`. URL: `https://web-production-b54cb.up.railway.app`.
+- [x] **3. Run migration test** — `vardhaman-backup-2026-12-20_1103.db`: **46 passed, 0 failed**. verify_migration 107/107. Original SHA-256 unchanged.
+- [x] **4. Set missing production env vars** — All three set in single call (one redeployment `9b664f4b`):
+  - ✅ `FEEDBACK_UPLOAD_DIR` = `/data/feedback_uploads`
+  - ✅ `FINANCE_UPLOAD_DIR` = `/data/finance_uploads`
+  - ✅ `DISABLE_REGISTRATION` = `1`
+- [x] **5. Upload directories** — `/data/feedback_uploads` and `/data/finance_uploads` created and write-verified.
 
 #### Deployment
-- [ ] **6. Merge vardhaman-v2 → main and push** — Only after all pre-deployment checks pass. **Pushing to main automatically triggers Railway production deployment** (GitHub-connected service, confirmed 2026-12-19). No separate `railway up` needed or desired:
-  ```bash
-  git checkout main && git merge vardhaman-v2 --no-ff -m "Merge V2 release"
-  git push origin main
-  ```
-  Railway begins deploying immediately on the push. Watch `railway deployment list` for the new deployment ID.
+- [x] **6. Merge and push** — `git merge vardhaman-v2 --no-ff -m "Merge V2 release: ..."` → `git push origin main`. Merge commit: `3f883ec`. Railway auto-deploy triggered immediately.
 
-#### Post-deployment
-- [ ] **8. Smoke tests** — Wait for status `● Online`, then visit:
-  - `/login` — staging banner must NOT appear
-  - `/dashboard` — loads without error
-  - `/enquiries` — existing enquiries visible (count matches pre-deploy count)
-  - `/orders` — existing orders visible
-  - `/settings` — page loads; check company name is correct
-  - `/register` — must redirect to `/login` (registration disabled)
-- [ ] **9. Run verify_migration.py** — `railway ssh "python3 verify_migration.py --verbose"` → must print `107 passed, 0 failed`.
-- [ ] **10. Set v2_live_date** — In Settings → Dashboard & Reporting, set V2 Live Date to today's date. This marks the boundary for "new customers" metric.
-- [ ] **11. Confirm no emails sent** — Check SMTP_HOST is not set; `weekly_email_enabled` defaults to `0` in settings.
+#### Post-deployment  ✅ COMPLETE — 2026-12-20
+- [x] **7. Deployment** — `68e163a5` → **SUCCESS**. V2 live.
+- [x] **8. Smoke tests** — All 11 routes return 200/302 as expected. No staging banner. `/register` → 302.
+- [x] **9. verify_migration.py** — **107 passed, 0 failed, 0 warnings** on live production DB.
+- [x] **10. Historical data preserved** — Post-deploy: enquiries=250, items=507, confirmed=353, dispatched=353, advance=353, users=4, admins=1. Total item value matches pre-deploy baseline exactly.
+- [x] **11. Migrations applied** — All 35 versions applied. Product mappings: 45 pending (none auto-approved). Customer merge suggestions: 0. Demo records: 0. Staging records: 0.
+- [x] **12. Set v2_live_date** — Set to `2026-12-20` via SSH.
+- [x] **13. Email sending disabled** — `weekly_email_enabled=0`, `SMTP_HOST` absent.
+- [x] **14. Finance data** — Tally: 0 batches, 0 vouchers, 0 snapshots. Finance hub shows no imported data until genuine Tally files are validated and approved.
+- [x] **15. Upload dirs confirmed on live** — `/data/feedback_uploads` and `/data/finance_uploads` exist on volume.
 
-#### Rollback procedure
-If anything fails after deployment:
-1. **Immediate**: Re-deploy the last known-good deployment ID via Railway dashboard → Deployments → click previous deployment → Redeploy.
-2. **Database**: The backup taken in step 1 is the rollback point. If the DB was corrupted by a failed migration: `railway ssh`, then restore from the downloaded backup file (requires uploading to the volume via `railway cp` or similar).
-3. **Code**: The previous Railway deployment contained the V1 code. Rolling back via dashboard restores it without any git changes needed.
-4. **Verification**: After rollback, confirm enquiries page loads and existing data is visible.
+#### Rollback procedure (preserved for reference)
+If a future deployment fails:
+1. **Immediate**: Railway dashboard → Deployments → previous deployment → Redeploy.
+2. **Database**: Restore from `vardhaman-backup-2026-12-20_1103.db` via `railway cp` to `/data/vardhaman.db`.
+3. **Verification**: Confirm `/enquiries` loads and existing 250 enquiries are visible.
 
-> Note: V2 migrations are additive (no drops, no rewrites). A V2→V1 rollback leaves new columns and tables in the DB, which the V1 code ignores safely. The only risk is if the _migrated_items_v1 sentinel was not present in V1 and init_db re-runs — but the sentinel is written at first run, so this is safe.
+> V2 migrations are additive (no drops, no rewrites). A V2→V1 rollback leaves new columns/tables in the DB; V1 code ignores them safely.
