@@ -1271,6 +1271,22 @@ def _migration_035_weekly_email(db):
     db.commit()
 
 
+def _migration_036_onboarding(db):
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS user_onboarding (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id         INTEGER NOT NULL REFERENCES users(id),
+            tour_version    INTEGER NOT NULL DEFAULT 1,
+            tour_status     TEXT    NOT NULL DEFAULT 'pending'
+                            CHECK(tour_status IN ('pending','completed','dismissed')),
+            checklist_hidden INTEGER NOT NULL DEFAULT 0,
+            updated_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+            UNIQUE(user_id, tour_version)
+        )
+    """)
+    db.commit()
+
+
 # Ordered list of (version, name, callable).  Add new migrations here.
 _MIGRATIONS = [
     (1, "audit_log table",   _migration_001_audit_log),
@@ -1315,6 +1331,8 @@ _MIGRATIONS = [
     (34, "inventory settings", _migration_034_inventory_settings),
     # Phase 6B
     (35, "weekly email log",   _migration_035_weekly_email),
+    # Onboarding
+    (36, "user onboarding",    _migration_036_onboarding),
 ]
 
 
@@ -1587,11 +1605,12 @@ _STAGING_MODE = bool(os.environ.get("STAGING"))
 
 @app.context_processor
 def inject_globals():
+    cu = get_current_user()
     return {
-        "current_user": get_current_user(),
-        "settings": get_settings() if "user_id" in session else DEFAULT_SETTINGS,
+        "current_user": cu,
+        "settings": get_settings() if cu else DEFAULT_SETTINGS,
         "csrf_token": _get_csrf_token(),
-        "is_admin": bool(session.get("is_admin", False)),
+        "is_admin": bool(cu["is_admin"]) if cu else False,
         "staging_mode": _STAGING_MODE,
     }
 
@@ -5079,6 +5098,8 @@ def dashboard():
     settings = get_settings()
     today = today_ist()
     today_s = today.isoformat()
+    user = get_current_user()
+    tour_status, checklist_hidden = _get_onboarding(db, user["id"])
 
     # Priority actions
     priority_actions = _get_priority_actions(db, settings)
@@ -5138,7 +5159,7 @@ def dashboard():
     pending_finance_batches = 0
     tally_this_month_paise = 0
     tally_monthly = []
-    is_admin = session.get("is_admin", False)
+    is_admin = bool(user["is_admin"])
     if is_admin:
         db2 = get_db()
         snap_row = db2.execute(
@@ -5185,6 +5206,31 @@ def dashboard():
         tally_this_month_paise=tally_this_month_paise,
         tally_monthly=tally_monthly,
         is_admin=is_admin,
+        tour_status=tour_status,
+        checklist_hidden=checklist_hidden,
+        tour_version=TOUR_VERSION,
+        # Checklist completion signals (derive from live data)
+        cl_product_mappings_done=db.execute(
+            "SELECT COUNT(*) FROM historical_product_mappings WHERE status='pending'"
+        ).fetchone()[0] == 0,
+        cl_customers_done=db.execute(
+            "SELECT COUNT(*) FROM customers WHERE is_active=1"
+        ).fetchone()[0] > 0,
+        cl_salespeople_done=db.execute(
+            "SELECT COUNT(*) FROM salespersons WHERE is_active=1"
+        ).fetchone()[0] > 0,
+        cl_tally_done=db.execute(
+            "SELECT COUNT(*) FROM tally_import_batches WHERE status='approved'"
+        ).fetchone()[0] > 0,
+        cl_stock_done=db.execute(
+            "SELECT COUNT(*) FROM raw_material_stock_counts WHERE status='approved'"
+        ).fetchone()[0] > 0,
+        cl_open_enquiries=db.execute(
+            "SELECT COUNT(*) FROM enquiries WHERE is_legacy=1 AND status='qualified'"
+        ).fetchone()[0],
+        cl_pending_dispatches=db.execute(
+            "SELECT COUNT(*) FROM enquiry_items WHERE confirmed=1 AND dispatched=0"
+        ).fetchone()[0],
     )
 
 
@@ -9173,6 +9219,63 @@ def weekly_email_send_test():
     except Exception as e:
         flash(f"Email send failed: {type(e).__name__}. Check SMTP settings.", "error")
     return redirect(url_for("weekly_email_preview"))
+
+
+# ---------------------------------------------------------------------------
+# Onboarding
+# ---------------------------------------------------------------------------
+
+TOUR_VERSION = 1  # Increment to introduce a new tour without resetting dismissed users
+
+
+def _get_onboarding(db, user_id):
+    """Return (tour_status, checklist_hidden) for the current tour version."""
+    row = db.execute(
+        "SELECT tour_status, checklist_hidden FROM user_onboarding "
+        "WHERE user_id = ? AND tour_version = ?",
+        (user_id, TOUR_VERSION),
+    ).fetchone()
+    if row:
+        return row["tour_status"], bool(row["checklist_hidden"])
+    return "pending", False
+
+
+@app.route("/onboarding/tour", methods=["POST"])
+@login_required
+def onboarding_tour_status():
+    """Persist tour completion/dismissal for the current user."""
+    status = request.form.get("status", "")
+    if status not in ("completed", "dismissed"):
+        return ("bad request", 400)
+    db = get_db()
+    user = get_current_user()
+    db.execute(
+        """INSERT INTO user_onboarding (user_id, tour_version, tour_status, updated_at)
+           VALUES (?, ?, ?, datetime('now'))
+           ON CONFLICT(user_id, tour_version)
+           DO UPDATE SET tour_status=excluded.tour_status, updated_at=excluded.updated_at""",
+        (user["id"], TOUR_VERSION, status),
+    )
+    db.commit()
+    return ("", 204)
+
+
+@app.route("/onboarding/checklist", methods=["POST"])
+@login_required
+def onboarding_checklist_toggle():
+    """Persist checklist visibility preference for the current user."""
+    hidden = 1 if request.form.get("hidden") == "1" else 0
+    db = get_db()
+    user = get_current_user()
+    db.execute(
+        """INSERT INTO user_onboarding (user_id, tour_version, checklist_hidden, updated_at)
+           VALUES (?, ?, ?, datetime('now'))
+           ON CONFLICT(user_id, tour_version)
+           DO UPDATE SET checklist_hidden=excluded.checklist_hidden, updated_at=excluded.updated_at""",
+        (user["id"], TOUR_VERSION, hidden),
+    )
+    db.commit()
+    return ("", 204)
 
 
 # ---------------------------------------------------------------------------

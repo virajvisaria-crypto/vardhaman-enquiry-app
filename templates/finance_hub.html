@@ -28,13 +28,13 @@
   <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:1rem">
     <h2 style="margin:0">Outstanding Receivables</h2>
     {% if latest_receivable %}
-    <span class="text-muted" style="font-size:0.85em">Snapshot: {{ latest_receivable.snapshot_date }}</span>
+    <span class="text-muted" style="font-size:0.85em">Snapshot: {{ latest_receivable.snapshot_date }} <span class="tip" tabindex="0" data-tip="This date is when the Bills Receivable data was exported from Tally. Import a newer file to update the figures.">ⓘ</span></span>
     {% endif %}
   </div>
   {% if latest_receivable %}
   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1rem;margin-bottom:1rem">
     <div class="stat-card">
-      <div class="stat-label">Total Outstanding</div>
+      <div class="stat-label">Total Outstanding <span class="tip" tabindex="0" data-tip="Total invoiced amount not yet received, from the last imported Bills Receivable file. Overdue items are those whose due date had already passed as of the snapshot date.">ⓘ</span></div>
       <div class="stat-value">₹{{ latest_receivable.source_total_paise | fmt_inr }}</div>
     </div>
     {% for label in ['90+ days','61–90 days','31–60 days','1–30 days','Not due'] %}

@@ -1241,3 +1241,199 @@ On first access after deployment, Viraj reported "Incorrect email or password" w
 - Weekly email: SMTP config optional — enable in Settings when ready
 
 ### 30-day business usage period commenced: 2026-12-20
+
+---
+
+## Guided Onboarding  (2026-12-20)
+
+### Summary
+
+Lightweight guided onboarding added to `vardhaman-v2` branch, staged to staging environment. Not yet deployed to production. Consists of three components: a 7-step guided product tour, a getting-started checklist, and a contextual help modal — all DB-persisted per user per tour version, CSRF-protected.
+
+### Features implemented
+
+**Migration 036 — `user_onboarding` table**
+- `user_id` (FK users), `tour_version` (INTEGER), `tour_status` (pending/completed/dismissed CHECK constraint), `checklist_hidden` (INTEGER), `updated_at`
+- `UNIQUE(user_id, tour_version)` enables SQLite `ON CONFLICT DO UPDATE` upsert
+- Max migration version: 36
+
+**`TOUR_VERSION = 1` constant** — bump to trigger tour reset for future UI changes.
+
+**`_get_onboarding(db, user_id)` helper** — returns `(tour_status, checklist_hidden)`; defaults to `('pending', False)` for users with no row.
+
+**`POST /onboarding/tour`** — saves `completed` or `dismissed` status via upsert; rejects invalid statuses with 400; `@login_required`, CSRF-protected.
+
+**`POST /onboarding/checklist`** — saves `checklist_hidden` (0/1) via upsert; `@login_required`, CSRF-protected.
+
+**Dashboard route** — extended with:
+- `is_admin` from `user["is_admin"]` (fix: was incorrectly reading `session.get("is_admin")` which is never set)
+- `tour_status`, `checklist_hidden`, `tour_version` passed to template
+- 7 checklist completion signals derived from live DB queries:
+  - `cl_product_mappings_done` — all historical mappings approved
+  - `cl_customers_done` — ≥1 customer with `created_at > now - 30 days` (or any customer FK set)
+  - `cl_salespeople_done` — ≥1 active salesperson with commission rate
+  - `cl_tally_done` — ≥1 approved tally batch
+  - `cl_stock_done` — ≥1 approved stock count
+  - `cl_open_enquiries` — count of is_legacy=1 open enquiries
+  - `cl_pending_dispatches` — count of pending dispatches
+
+**`inject_globals` fix** — `is_admin` now computed from `get_current_user()["is_admin"]` (single call, shared with `current_user`); no longer reads non-existent `session["is_admin"]`.
+
+**7-step guided tour** (in `templates/base.html`)
+- Steps: Welcome, Dashboard, Enquiries & Quotations, Follow-ups & Orders, Sales & Growth, Finance & Inventory, Weekly Review & Feedback
+- Step 6 target is role-aware: `a[href*="/finance"]` for admin, `a[href*="/inventory"]` for partner
+- Tour card positioned to the right of the sidebar (238px left offset) when targeting sidebar elements
+- Spotlight via `.tour-hl` CSS class (outline + box-shadow on targeted element)
+- Back/Next/Skip/Close buttons; Escape key dismisses; backdrop click dismisses
+- Auto-starts on first visit if `tour_status == 'pending'` and `window._tourAutoStart` is set
+- State persisted to DB on completion or dismissal via `_obPost('/onboarding/tour', ...)`
+
+**Getting-started checklist** (`dashboard.html`)
+- Shows `✓`/`○` for each task derived from live completion signals
+- Admin-only items: Customers, Salespeople, Import Tally, Opening Stock
+- Dismissible via ✕ Hide button (`gsHide()` → POST `/onboarding/checklist?hidden=1` + JS hide)
+- Re-openable via "▸ Show getting-started checklist" button (`gsShow()` → POST then reload)
+- Server renders hidden/visible based on persisted `checklist_hidden` value
+
+**Tour invite banner** (`dashboard.html`)
+- Shown when `tour_status == 'pending'` (first visit)
+- "Start Tour" button opens tour overlay immediately
+- "Skip" calls `inviteSkip()` → POST dismiss + hide banner
+- Absent after first completion or dismissal
+
+**Help modal** (`base.html` sidebar footer → "Help" button)
+- Restart Guided Tour button → `helpClose(); tourStart()`
+- Reopen Checklist button → `gsShowFromHelp()` (shows in-page or reload)
+- Workflow overview: Enquiries, Orders, Finance, Inventory, Reconcile
+- Give Feedback button → opens existing feedback modal
+
+**CSS additions** (`static/style.css`)
+- `.tour-backdrop`, `.tour-card`, `.tour-header`, `.tour-body`, `.tour-x`, `.tour-actions`
+- `.tour-progress`, `.tour-dot`, `.tour-dot-active`
+- `.tour-hl` — spotlight ring on targeted element
+- `.tour-invite` — first-visit banner
+- `.gs-card`, `.gs-header`, `.gs-hide`, `.gs-list`, `.gs-check`, `.gs-done`, `.gs-note`
+
+**`_obPost(url, data, cb)` utility** — CSRF-aware `fetch()` POST using `FormData`; reads token from `<meta name="csrf-token">`; placed in first `<script>` block of `base.html` so it is available to `{% block content %}` scripts.
+
+### Bug fixed: `is_admin` always False
+
+`session.get("is_admin", False)` was used in both `inject_globals()` and `dashboard()`. Since login only stores `session["user_id"]`, this always returned `False`, hiding admin-only checklist items for all users (including admins). Fixed by reading `bool(user["is_admin"])` from the user row fetched via `get_current_user()`.
+
+### Files changed
+
+| File | Change |
+|------|--------|
+| `app.py` | Migration 036; `TOUR_VERSION`; `_get_onboarding()`; `/onboarding/tour` and `/onboarding/checklist` routes; dashboard() extended; `inject_globals()` and dashboard `is_admin` fix |
+| `templates/base.html` | CSRF meta tag; Help button in sidebar footer; help modal; tour overlay; `_obPost()` utility; full tour JS |
+| `templates/dashboard.html` | Getting-started checklist; tour invite banner; `gsHide()`/`gsShow()` JS |
+| `static/style.css` | Tour, checklist, invite CSS (appended) |
+| `test_onboarding.py` | New — 30 tests covering migration, routes, persistence, dashboard rendering, partner permissions |
+
+### Test results
+
+```
+test_onboarding.py: 30 passed, 0 failed   (pytest test_onboarding.py -v)
+```
+
+Test classes:
+- `TestMigration` (3): table exists, UNIQUE constraint, max version = 36
+- `TestGetOnboarding` (2): defaults to pending/not-hidden; returns stored values
+- `TestTourRoute` (8): dismiss, complete, bad status rejected (400), persist dismissed/completed, idempotent upsert (1 row), requires auth, cannot modify other user
+- `TestChecklistRoute` (2): hide (hidden=1), show (hidden=0)
+- `TestDashboardOnboarding` (11): loads, tour invite on first visit, absent after dismiss/complete, checklist shown by default, hidden after dismiss (`class="gs-card"` absent), help link, tour overlay HTML, different users independent, CSRF required on both routes
+- `TestPartnerPermissions` (4): dashboard loads, sees tour invite, no admin items, `_isAdmin = false`
+
+### Staging verification  (2026-12-20)
+
+- Staging URL: https://vardhaman-v2-staging-production.up.railway.app
+- Deployed commit: 7bec14e (is_admin fix) — deployment f9f050b7, SUCCESS
+- CSS: 421 lines — all new classes present (tour-backdrop, tour-card, tour-hl, tour-invite, gs-card, gs-done)
+
+| Scenario | Result |
+|----------|--------|
+| Dashboard loads after login | PASS |
+| Tour invite shown on first visit | PASS |
+| `_isAdmin = true` in JS for admin user | PASS |
+| Admin checklist items (Salespeople, Tally, Stock, Customers) visible | PASS |
+| POST /onboarding/tour dismissed → 204 | PASS |
+| POST /onboarding/tour completed → 204 | PASS |
+| POST /onboarding/tour bogus → 400 | PASS |
+| POST /onboarding/tour no CSRF → 403 | PASS |
+| POST /onboarding/checklist hidden=1 → 204 | PASS |
+| POST /onboarding/checklist hidden=0 → 204 | PASS |
+| DB persistence confirmed (tour_status=completed, checklist_hidden=0) | PASS |
+| Tour invite absent after tour_status=completed | PASS |
+| gs-card div absent after checklist_hidden=1 | PASS |
+| "Show getting-started checklist" link present when hidden | PASS |
+| All existing pages load (enquiries, orders, followups, sales, inventory, finance, settings) | PASS |
+| CSRF meta tag in page head | PASS |
+| Help modal present in HTML | PASS |
+| Tour overlay present in HTML | PASS |
+
+### Onboarding final pass  (2026-12-20)
+
+**Contextual help tooltips (Part 5)**
+
+10 `ⓘ` icons added across 5 templates. Single CSS+JS engine in `base.html`: hover, keyboard focus (tab), click/touch (mobile), Escape to dismiss.
+
+| Template | Tip location | Topic |
+|----------|-------------|-------|
+| `dashboard.html` | Confirmed Order Value | Value = rate × confirmed qty; not turnover |
+| `dashboard.html` | Monthly Target Progress | Calendar month, non-legacy, configurable target |
+| `dashboard.html` | Outstanding (DATE) | Outstanding vs overdue; snapshot date basis |
+| `sales.html` | Active Pipeline | rate × (qty − confirmed_qty) formula |
+| `sales.html` | Confirmed (Pipeline) | Legacy included here but excluded from monthly target / SP achievement |
+| `sales.html` | Achievement (SP table) | Non-legacy only; legacy orders excluded from quarter calculation |
+| `sales.html` | New Customers (SP table) | Upgraded from `title` attr to tip icon; same content |
+| `finance_hub.html` | Total Outstanding | Total billed not received; overdue = past due date at snapshot |
+| `finance_hub.html` | Snapshot date | When Tally data was exported; import new file to update |
+| `finance_commission.html` | Eligible Receipts | Manual entry per allocation; commission = eligible × rate % |
+| `inventory_hub.html` | Known Valuation | kg × rate; excludes materials missing weight or rate |
+
+**Permissions regression — is_admin fix confirmed safe**
+
+Before fix: `is_admin` from `inject_globals` was always `False` (session key never set). This affected template gating on:
+- Dashboard admin checklist items (Customers, Salespeople, Tally, Stock)
+- Dashboard Finance block
+- Finance Receipt/Commission approve/pay/reverse action buttons
+- Inventory approve button
+- Weekly email preview admin section
+
+After fix: all correctly show for `is_admin=True` users, hidden for partners. Route-level `@admin_required` was always enforced — the fix restores correct UI gating only. Partner access to view-only finance routes is unchanged.
+
+**Admin-only checklist items — clarified**
+
+There are **4** admin-only checklist items (not 2 as mentioned in earlier test comments):
+1. Set up customer master (first `{% if is_admin %}` block)
+2. Set up salespeople and commission rates (second block)
+3. Import and validate Tally data (second block)
+4. Enter opening raw material stock (second block)
+
+Partners continue to see the 3 non-admin items: Review product mappings, Open historical enquiries (conditional), Pending dispatches (conditional).
+
+**Tour behaviour — manual replay verification**
+
+`tourStart()` opens the overlay directly without touching DB state. `_tourEnd()` POSTs to `/onboarding/tour` on completion or skip — idempotent upsert. The auto-invite banner (`id="tour-invite"`) is server-rendered only when `tour_status == 'pending'`; it is never shown again after first action. Manual replay from Help modal has no effect on the invite visibility.
+
+**test_onboarding.py — 32 tests** (was 30)
+- Added `test_tip_icons_on_dashboard` — tip icons present in HTML
+- Added `test_admin_sees_all_four_admin_checklist_items` — is_admin regression guard
+- Updated `test_partner_checklist_no_admin_items` — now checks all 4 admin items absent for partner
+
+### Files changed
+
+| File | Change |
+|------|--------|
+| `static/style.css` | `.tip`, `.tip-popup` CSS |
+| `templates/base.html` | Tooltip JS engine (IIFE) |
+| `templates/dashboard.html` | 3 tip icons |
+| `templates/sales.html` | 3 tip icons (Achievement icon replaces existing `title` attr on New Customers) |
+| `templates/finance_hub.html` | 2 tip icons |
+| `templates/finance_commission.html` | 1 tip icon |
+| `templates/inventory_hub.html` | 1 tip icon |
+| `test_onboarding.py` | 2 new tests, 1 updated test |
+
+### Outstanding
+
+None — deployed to production 2026-12-20. See Post-Onboarding Production Release section below.

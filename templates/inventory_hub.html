@@ -30,7 +30,7 @@
     <div class="stat-value" style="font-size:1rem">{{ "%.2f"|format(open_kg + mixed_kg + loose_kg) }} kg</div>
   </div>
   <div class="stat-card {% if valuation_incomplete %}stat-warn{% endif %}">
-    <div class="stat-label">Known Valuation</div>
+    <div class="stat-label">Known Valuation <span class="tip" tabindex="0" data-tip="Total kg × purchase rate for materials with both net weight per bag and purchase rate configured. Materials missing either figure are excluded and flagged above.">ⓘ</span></div>
     {% if latest %}
     <div class="stat-value" style="font-size:1rem">₹{{ known_valuation | fmt_inr }}</div>
     {% if valuation_incomplete %}

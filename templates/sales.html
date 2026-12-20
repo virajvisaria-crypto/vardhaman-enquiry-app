@@ -48,12 +48,12 @@
     <div class="stat-value">{{ qualified_count }}</div>
   </div>
   <div class="stat-card">
-    <div class="stat-label">Active Pipeline</div>
+    <div class="stat-label">Active Pipeline <span class="tip" tabindex="0" data-tip="Rate × unconfirmed quantity for open enquiries. Partially confirmed items contribute only their remaining unconfirmed portion.">ⓘ</span></div>
     <div class="stat-value">Rs. {{ active_pipeline|inr }}</div>
     <div class="stat-sub">Quoted value: Rs. {{ quoted_value|inr }}</div>
   </div>
   <div class="stat-card">
-    <div class="stat-label">Confirmed</div>
+    <div class="stat-label">Confirmed <span class="tip" tabindex="0" data-tip="Enquiries with at least one confirmed item. Historical (legacy) enquiries are included here but excluded from monthly targets and salesperson achievement.">ⓘ</span></div>
     <div class="stat-value">{{ confirmed_count }}</div>
     <div class="stat-sub">Rs. {{ confirmed_value|inr }}{% if partial_count %} ({{ partial_count }} partial){% endif %}</div>
   </div>
@@ -173,7 +173,7 @@
 <h2 class="sec">Salesperson Performance <span class="sec-note">Q{{ current_quarter }} {{ quarter_year }}</span></h2>
 <div class="table-wrap">
   <table class="data-table">
-    <thead><tr><th>Name</th><th>Enquiries</th><th>Confirmed</th><th>Target</th><th>Achievement</th><th>Remaining</th><th title="Customers first seen{% if v2_live_date %} on or after {{ v2_live_date }}{% else %} this quarter{% endif %} (excludes customers reconciled from historical records)">New Customers*</th></tr></thead>
+    <thead><tr><th>Name</th><th>Enquiries</th><th>Confirmed</th><th>Target</th><th>Achievement <span class="tip" tabindex="0" data-tip="Confirmed value from non-historical enquiries this quarter only. Historical (legacy) orders are excluded so the metric reflects new business only.">ⓘ</span></th><th>Remaining</th><th>New Customers* <span class="tip" tabindex="0" data-tip="Customers first added{% if v2_live_date %} on or after {{ v2_live_date }}{% else %} during this quarter{% endif %}, to exclude customers reconciled from historical data.">ⓘ</span></th></tr></thead>
     <tbody>
       {% for sp in sp_performance %}
       <tr>

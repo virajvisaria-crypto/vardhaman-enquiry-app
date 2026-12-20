@@ -8,7 +8,7 @@
 {# Summary cards #}
 <div class="stats-grid stats-4" style="margin-bottom:24px">
   <div class="stat-card">
-    <div class="stat-label">Eligible Receipts (filtered)</div>
+    <div class="stat-label">Eligible Receipts (filtered) <span class="tip" tabindex="0" data-tip="The eligible amount is entered manually per allocation — typically invoice value minus GST. Commission = eligible amount × rate %, rounded to the nearest paisa.">ⓘ</span></div>
     <div class="stat-value" style="font-size:1rem">₹{{ summary.total_eligible_paise | fmt_inr }}</div>
   </div>
   <div class="stat-card {% if summary.pending_paise > 0 %}stat-warn{% endif %}">
