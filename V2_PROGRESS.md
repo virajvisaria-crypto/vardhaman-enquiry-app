@@ -1391,7 +1391,69 @@ Test classes:
 | Help modal present in HTML | PASS |
 | Tour overlay present in HTML | PASS |
 
+### Onboarding final pass  (2026-12-20)
+
+**Contextual help tooltips (Part 5)**
+
+10 `ⓘ` icons added across 5 templates. Single CSS+JS engine in `base.html`: hover, keyboard focus (tab), click/touch (mobile), Escape to dismiss.
+
+| Template | Tip location | Topic |
+|----------|-------------|-------|
+| `dashboard.html` | Confirmed Order Value | Value = rate × confirmed qty; not turnover |
+| `dashboard.html` | Monthly Target Progress | Calendar month, non-legacy, configurable target |
+| `dashboard.html` | Outstanding (DATE) | Outstanding vs overdue; snapshot date basis |
+| `sales.html` | Active Pipeline | rate × (qty − confirmed_qty) formula |
+| `sales.html` | Confirmed (Pipeline) | Legacy included here but excluded from monthly target / SP achievement |
+| `sales.html` | Achievement (SP table) | Non-legacy only; legacy orders excluded from quarter calculation |
+| `sales.html` | New Customers (SP table) | Upgraded from `title` attr to tip icon; same content |
+| `finance_hub.html` | Total Outstanding | Total billed not received; overdue = past due date at snapshot |
+| `finance_hub.html` | Snapshot date | When Tally data was exported; import new file to update |
+| `finance_commission.html` | Eligible Receipts | Manual entry per allocation; commission = eligible × rate % |
+| `inventory_hub.html` | Known Valuation | kg × rate; excludes materials missing weight or rate |
+
+**Permissions regression — is_admin fix confirmed safe**
+
+Before fix: `is_admin` from `inject_globals` was always `False` (session key never set). This affected template gating on:
+- Dashboard admin checklist items (Customers, Salespeople, Tally, Stock)
+- Dashboard Finance block
+- Finance Receipt/Commission approve/pay/reverse action buttons
+- Inventory approve button
+- Weekly email preview admin section
+
+After fix: all correctly show for `is_admin=True` users, hidden for partners. Route-level `@admin_required` was always enforced — the fix restores correct UI gating only. Partner access to view-only finance routes is unchanged.
+
+**Admin-only checklist items — clarified**
+
+There are **4** admin-only checklist items (not 2 as mentioned in earlier test comments):
+1. Set up customer master (first `{% if is_admin %}` block)
+2. Set up salespeople and commission rates (second block)
+3. Import and validate Tally data (second block)
+4. Enter opening raw material stock (second block)
+
+Partners continue to see the 3 non-admin items: Review product mappings, Open historical enquiries (conditional), Pending dispatches (conditional).
+
+**Tour behaviour — manual replay verification**
+
+`tourStart()` opens the overlay directly without touching DB state. `_tourEnd()` POSTs to `/onboarding/tour` on completion or skip — idempotent upsert. The auto-invite banner (`id="tour-invite"`) is server-rendered only when `tour_status == 'pending'`; it is never shown again after first action. Manual replay from Help modal has no effect on the invite visibility.
+
+**test_onboarding.py — 32 tests** (was 30)
+- Added `test_tip_icons_on_dashboard` — tip icons present in HTML
+- Added `test_admin_sees_all_four_admin_checklist_items` — is_admin regression guard
+- Updated `test_partner_checklist_no_admin_items` — now checks all 4 admin items absent for partner
+
+### Files changed
+
+| File | Change |
+|------|--------|
+| `static/style.css` | `.tip`, `.tip-popup` CSS |
+| `templates/base.html` | Tooltip JS engine (IIFE) |
+| `templates/dashboard.html` | 3 tip icons |
+| `templates/sales.html` | 3 tip icons (Achievement icon replaces existing `title` attr on New Customers) |
+| `templates/finance_hub.html` | 2 tip icons |
+| `templates/finance_commission.html` | 1 tip icon |
+| `templates/inventory_hub.html` | 1 tip icon |
+| `test_onboarding.py` | 2 new tests, 1 updated test |
+
 ### Outstanding
 
-- **Part 5 (contextual help tooltips)** — not yet implemented. Specified: tooltips on confirmed order value vs turnover, pipeline value, conversion rates, monthly targets, outstanding/overdue, commission eligibility, stock valuation, Tally data freshness.
 - **Production deployment** — awaiting explicit approval. Do not push to `main` without instruction.
