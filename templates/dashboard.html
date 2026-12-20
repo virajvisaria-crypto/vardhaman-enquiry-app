@@ -8,6 +8,80 @@
   </div>
 </div>
 
+{# ── Getting-started checklist ── #}
+{% if not checklist_hidden %}
+<div class="gs-card" id="gs-card">
+  <div class="gs-header">
+    <strong>Getting Started</strong>
+    <button class="gs-hide btn-plain" onclick="gsHide()" title="Hide checklist">✕ Hide</button>
+  </div>
+  <ul class="gs-list">
+    <li class="{{ 'gs-done' if cl_product_mappings_done else '' }}">
+      <span class="gs-check">{{ '✓' if cl_product_mappings_done else '○' }}</span>
+      <a href="{{ url_for('reconcile_products') }}">Review historical product mappings</a>
+      {% if not cl_product_mappings_done %}<span class="gs-note text-muted">— approves category links for 45 historical items</span>{% endif %}
+    </li>
+    {% if cl_open_enquiries > 0 %}
+    <li>
+      <span class="gs-check">○</span>
+      <a href="{{ url_for('enquiries') }}?status=qualified">Review {{ cl_open_enquiries }} open historical enquiries</a>
+    </li>
+    {% endif %}
+    {% if is_admin %}
+    <li class="{{ 'gs-done' if cl_customers_done else '' }}">
+      <span class="gs-check">{{ '✓' if cl_customers_done else '○' }}</span>
+      <a href="{{ url_for('masters_customers') }}">Set up customer master and reconcile existing customers</a>
+    </li>
+    {% endif %}
+    {% if cl_pending_dispatches > 0 %}
+    <li>
+      <span class="gs-check">○</span>
+      <a href="{{ url_for('orders_page') }}">Review {{ cl_pending_dispatches }} pending dispatch{{ 's' if cl_pending_dispatches != 1 else '' }}</a>
+    </li>
+    {% endif %}
+    {% if is_admin %}
+    <li class="{{ 'gs-done' if cl_salespeople_done else '' }}">
+      <span class="gs-check">{{ '✓' if cl_salespeople_done else '○' }}</span>
+      <a href="{{ url_for('masters_salespeople') }}">Set up salespeople and commission rates</a>
+    </li>
+    <li class="{{ 'gs-done' if cl_tally_done else '' }}">
+      <span class="gs-check">{{ '✓' if cl_tally_done else '○' }}</span>
+      <a href="{{ url_for('finance_import') }}">Import and validate Tally data</a>
+      {% if not cl_tally_done %}<span class="gs-note text-muted">— enables outstanding payments and commissions</span>{% endif %}
+    </li>
+    <li class="{{ 'gs-done' if cl_stock_done else '' }}">
+      <span class="gs-check">{{ '✓' if cl_stock_done else '○' }}</span>
+      <a href="{{ url_for('inventory_hub') }}">Enter opening raw material stock</a>
+    </li>
+    {% endif %}
+  </ul>
+</div>
+{% else %}
+<div style="margin-bottom:12px">
+  <button class="btn-plain text-muted" style="font-size:0.82rem" onclick="gsShow()">▸ Show getting-started checklist</button>
+</div>
+{% endif %}
+
+{# ── Tour auto-invite (first visit only) ── #}
+{% if tour_status == 'pending' %}
+<div class="tour-invite" id="tour-invite">
+  <div>
+    <strong>New to Vardhaman V2?</strong>
+    <span class="text-muted" style="font-size:0.88rem"> — take a 2-minute guided tour of the main features.</span>
+  </div>
+  <div style="display:flex;gap:8px;flex-shrink:0">
+    <button class="btn btn-primary" onclick="document.getElementById('tour-invite').style.display='none';tourStart()">Start Tour</button>
+    <button class="btn-plain text-muted" style="font-size:0.88rem" onclick="inviteSkip()">Skip</button>
+  </div>
+</div>
+<script>
+function inviteSkip(){
+  document.getElementById('tour-invite').style.display='none';
+  _obPost('/onboarding/tour',{status:'dismissed'});
+}
+</script>
+{% endif %}
+
 {# Priority Actions #}
 {% if priority_actions %}
 <div class="priority-actions">
@@ -144,4 +218,18 @@
 .status-confirmed { background:#d1e7dd; color:#0a3622; }
 .status-partially_confirmed { background:#cfe2ff; color:#084298; }
 </style>
+<script>
+function gsHide() {
+  var c = document.getElementById('gs-card');
+  if (c) c.style.display = 'none';
+  var s = document.createElement('div');
+  s.style.cssText = 'margin-bottom:12px';
+  s.innerHTML = '<button class="btn-plain text-muted" style="font-size:0.82rem" onclick="gsShow()">▸ Show getting-started checklist</button>';
+  c.parentNode.insertBefore(s, c.nextSibling);
+  _obPost('/onboarding/checklist', {hidden:'1'});
+}
+function gsShow() {
+  _obPost('/onboarding/checklist', {hidden:'0'}, function(){ location.reload(); });
+}
+</script>
 {% endblock %}

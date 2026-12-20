@@ -8,6 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  {% if current_user %}<meta name="csrf-token" content="{{ csrf_token }}">{% endif %}
 </head>
 <body>
   {% if staging_mode %}
@@ -43,6 +44,7 @@
     </nav>
     <div class="sidebar-footer">
       <span class="sidebar-user">{{ current_user.name }}{% if current_user.is_admin %} (admin){% endif %}</span>
+      <button class="logout-link btn-plain" onclick="helpOpen()" title="Help">Help</button>
       <a href="{{ url_for('account_password') }}" class="logout-link">Account</a>
       <form method="POST" action="{{ url_for('logout') }}" style="display:inline">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -113,7 +115,62 @@
   </div>
   {% endif %}
 
+  {% if current_user %}
+  {# ── Help modal ── #}
+  <div class="tour-backdrop" id="help-modal" style="display:none" role="dialog" aria-modal="true" aria-label="Help">
+    <div class="tour-card" style="max-width:420px">
+      <div class="tour-header"><strong>Help</strong><button class="tour-x" onclick="helpClose()" aria-label="Close">✕</button></div>
+      <div class="tour-body" style="padding:16px 20px">
+        <p style="margin:0 0 12px"><strong>Guided tour</strong><br>Learn the main features with a 2-minute walkthrough of the application.</p>
+        <button class="btn btn-primary" style="width:100%;margin-bottom:12px" onclick="helpClose();tourStart()">Restart Guided Tour</button>
+        <p style="margin:0 0 12px"><strong>Getting-started checklist</strong><br>Step-by-step setup tasks for first-time use.</p>
+        <button class="btn" style="width:100%;margin-bottom:16px" onclick="helpClose();gsShowFromHelp()">Reopen Checklist</button>
+        <hr style="border:none;border-top:1px solid var(--line);margin:0 0 12px">
+        <p style="margin:0 0 8px;font-size:0.88rem;color:var(--ink)"><strong>Main workflows</strong></p>
+        <ul style="margin:0 0 12px;padding-left:18px;font-size:0.85rem;line-height:1.6">
+          <li><strong>Enquiries</strong> — log customer interest, attach items and generate quotations</li>
+          <li><strong>Orders</strong> — confirm quantities, record dispatch and invoices</li>
+          <li><strong>Finance</strong> — import Tally files to track outstanding payments and commissions</li>
+          <li><strong>Inventory</strong> — record and approve raw material stock counts</li>
+          <li><strong>Reconcile</strong> — link historical product names and merge duplicate customers</li>
+        </ul>
+        <button class="btn" style="width:100%" onclick="helpClose();document.getElementById('feedback-modal').style.display='flex'">Give Feedback</button>
+      </div>
+    </div>
+  </div>
+
+  {# ── Tour overlay ── #}
+  <div class="tour-backdrop" id="tour-overlay" style="display:none" role="dialog" aria-modal="true" aria-label="Product tour">
+    <div class="tour-card" id="tour-card">
+      <div class="tour-header">
+        <span id="tour-title" style="font-weight:600"></span>
+        <button class="tour-x" id="tour-close" aria-label="Close tour">✕</button>
+      </div>
+      <div class="tour-body">
+        <p id="tour-body" style="margin:0 0 20px;line-height:1.55"></p>
+        <div class="tour-progress" id="tour-progress"></div>
+        <div class="tour-actions">
+          <button class="btn-plain text-muted" id="tour-skip" style="font-size:0.85rem">Skip Tour</button>
+          <div style="display:flex;gap:8px">
+            <button class="btn" id="tour-back" style="display:none">← Back</button>
+            <button class="btn btn-primary" id="tour-next">Next →</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
   <script>
+  {% if current_user %}
+  function _obPost(url, data, cb) {
+    var fd = new FormData();
+    var tok = (document.querySelector('meta[name="csrf-token"]')||{}).content||'';
+    fd.append('csrf_token', tok);
+    for(var k in data) fd.append(k, data[k]);
+    fetch(url,{method:'POST',body:fd,credentials:'same-origin'}).then(cb||function(){}).catch(function(){});
+  }
+  {% endif %}
   function toggleSidebar(){
     document.getElementById('sidebar').classList.toggle('open');
     document.getElementById('sidebar-overlay').classList.toggle('open');
@@ -125,6 +182,137 @@
   // Set page_url for feedback
   var pu=document.querySelector('input[name="page_url"]');
   if(pu) pu.value=location.pathname;
+
+  {% if current_user %}
+  // ── Help ──────────────────────────────────────────────────────────────────
+  function helpOpen(){
+    var m=document.getElementById('help-modal');
+    if(m){m.style.display='flex'; m.querySelector('.tour-card').focus();}
+  }
+  function helpClose(){document.getElementById('help-modal').style.display='none';}
+  function gsShowFromHelp(){
+    var c=document.querySelector('.gs-card');
+    if(c){c.style.display=''; return;}
+    // If hidden server-side, persist and reload
+    _obPost('/onboarding/checklist',{hidden:'0'},function(){location.reload();});
+  }
+  document.getElementById('help-modal').addEventListener('click',function(e){if(e.target===this)helpClose();});
+
+  // ── Tour ──────────────────────────────────────────────────────────────────
+  var _isAdmin = {{ 'true' if current_user and current_user.is_admin else 'false' }};
+  var _tourVersion = {{ tour_version if tour_version is defined else 1 }};
+
+  var _ALL_STEPS = [
+    { title:'Welcome to Vardhaman V2',
+      body:'Your existing enquiries, orders and business data are fully preserved. This short tour highlights the key features — it takes about two minutes.',
+      target:null },
+    { title:'Dashboard',
+      body:'Your daily command centre shows priority actions, follow-ups due today and your confirmed order progress against target.',
+      target:'.stat-card' },
+    { title:'Enquiries and Quotations',
+      body:'Log every customer enquiry, generate versioned quotations and track revisions. Use the \'+\u202fAdd Enquiry\' button to get started.',
+      target:'a[href*="/enquiries"]:not(.nav-add)' },
+    { title:'Follow-ups and Orders',
+      body:'Stay on top of follow-up discipline, confirm order quantities, then record each dispatch and invoice against confirmed items.',
+      target:'a[href*="/followups"]' },
+    { title:'Sales & Growth',
+      body:'Analyse your pipeline, conversion rates and salesperson performance against quarterly targets. Use the Growth Calculator to plan ahead.',
+      target:'a[href*="/sales"]' },
+    { title:'Finance and Inventory',
+      body:'Import Tally data to track outstanding payments and commissions. Record raw material stock counts in the Inventory section.',
+      target: _isAdmin ? 'a[href*="/finance"]' : 'a[href*="/inventory"]',
+      adminTitle: 'Finance and Inventory',
+      partnerTitle: 'Inventory' },
+    { title:'Weekly Review and Feedback',
+      body:'Check the Weekly Review for a management summary each week. Use the Feedback button at any time to suggest improvements or report issues.',
+      target:'a[href*="/weekly-review"]' }
+  ];
+
+  // Filter steps by role — partners skip Finance link (shown as Inventory instead)
+  var _steps = _ALL_STEPS;
+  var _cur = 0;
+  var _overlay = document.getElementById('tour-overlay');
+  var _card = document.getElementById('tour-card');
+
+  function _highlight(selector) {
+    document.querySelectorAll('.tour-hl').forEach(function(el){el.classList.remove('tour-hl');});
+    if(!selector) return;
+    var el = document.querySelector(selector);
+    if(el) el.classList.add('tour-hl');
+  }
+
+  function _render() {
+    var s = _steps[_cur];
+    document.getElementById('tour-title').textContent = s.title;
+    document.getElementById('tour-body').textContent  = s.body;
+    // Progress dots
+    var pg = document.getElementById('tour-progress');
+    pg.innerHTML = '';
+    _steps.forEach(function(_,i){
+      var d = document.createElement('span');
+      d.className = 'tour-dot' + (i===_cur?' tour-dot-active':'');
+      pg.appendChild(d);
+    });
+    // Buttons
+    var backBtn = document.getElementById('tour-back');
+    var nextBtn = document.getElementById('tour-next');
+    backBtn.style.display = _cur > 0 ? '' : 'none';
+    var isLast = _cur === _steps.length - 1;
+    nextBtn.textContent = isLast ? 'Finish ✓' : 'Next →';
+    // Highlight
+    _highlight(s.target || null);
+    // Position card: if sidebar target, shift card right of sidebar
+    var isMobile = window.innerWidth <= 768;
+    if(!isMobile && s.target && document.querySelector(s.target)) {
+      _card.style.position = 'fixed';
+      _card.style.left = '238px';
+      _card.style.top = '50%';
+      _card.style.transform = 'translateY(-50%)';
+      _card.style.margin = '0';
+    } else {
+      _card.style.position = '';
+      _card.style.left = '';
+      _card.style.top = '';
+      _card.style.transform = '';
+      _card.style.margin = '';
+    }
+  }
+
+  function tourStart() {
+    _cur = 0;
+    _overlay.style.display = 'flex';
+    _render();
+    document.getElementById('tour-next').focus();
+  }
+
+  function _tourEnd(status) {
+    _overlay.style.display = 'none';
+    _highlight(null);
+    _obPost('/onboarding/tour', {status: status, version: _tourVersion});
+  }
+
+  document.getElementById('tour-next').addEventListener('click', function(){
+    if(_cur < _steps.length - 1) { _cur++; _render(); }
+    else _tourEnd('completed');
+  });
+  document.getElementById('tour-back').addEventListener('click', function(){
+    if(_cur > 0) { _cur--; _render(); }
+  });
+  document.getElementById('tour-skip').addEventListener('click', function(){ _tourEnd('dismissed'); });
+  document.getElementById('tour-close').addEventListener('click', function(){ _tourEnd('dismissed'); });
+  _overlay.addEventListener('click', function(e){ if(e.target===this) _tourEnd('dismissed'); });
+  document.addEventListener('keydown', function(e){
+    if(e.key==='Escape' && _overlay.style.display!=='none') _tourEnd('dismissed');
+  });
+
+  // Auto-start on first dashboard visit
+  if(typeof window._tourAutoStart !== 'undefined' && window._tourAutoStart) {
+    // Show invite card first
+    var inv = document.getElementById('tour-invite');
+    if(inv) { inv.style.display=''; }
+    else { tourStart(); }
+  }
+  {% endif %}
   </script>
 </body>
 </html>

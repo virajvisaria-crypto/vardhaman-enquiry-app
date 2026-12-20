@@ -354,3 +354,68 @@ h2.sec:first-of-type { margin-top: 8px; }
 @media (prefers-reduced-motion: no-preference) {
   .btn, .sidebar-nav a, .filter-tabs a { transition: background-color .12s, border-color .12s, color .12s; }
 }
+
+/* ── Onboarding: Tour overlay ───────────────────────────────────────────── */
+.tour-backdrop {
+  position: fixed; inset: 0; z-index: 10000;
+  background: rgba(16,30,42,.55);
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px;
+}
+.tour-card {
+  background: var(--panel); border-radius: 14px;
+  box-shadow: 0 8px 40px rgba(0,0,0,.18);
+  width: 100%; max-width: 400px;
+  outline: none;
+}
+.tour-header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 16px 20px 0;
+}
+.tour-body { padding: 12px 20px 20px; }
+.tour-x {
+  background: none; border: none; cursor: pointer;
+  font-size: 1rem; color: var(--muted); padding: 4px 6px; border-radius: 6px;
+  line-height: 1;
+}
+.tour-x:hover { background: var(--line-soft); color: var(--ink); }
+.tour-progress { display: flex; gap: 6px; justify-content: center; margin-bottom: 16px; }
+.tour-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--line); transition: background .2s;
+}
+.tour-dot-active { background: var(--accent); }
+.tour-actions { display: flex; justify-content: space-between; align-items: center; }
+/* Highlighted element during tour */
+.tour-hl {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 6px;
+  box-shadow: 0 0 0 4px var(--accent-tint);
+  transition: outline .15s, box-shadow .15s;
+}
+
+/* ── Onboarding: Tour invite banner ─────────────────────────────────────── */
+.tour-invite {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap;
+  background: var(--accent-tint); border: 1px solid var(--accent);
+  border-radius: 10px; padding: 14px 18px; margin-bottom: 16px;
+}
+
+/* ── Onboarding: Getting-started checklist ──────────────────────────────── */
+.gs-card {
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: 10px; padding: 16px 20px; margin-bottom: 20px;
+}
+.gs-header {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 10px;
+}
+.gs-hide { font-size: 0.82rem; color: var(--muted); }
+.gs-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.gs-list li { display: flex; align-items: baseline; gap: 8px; font-size: 0.9rem; }
+.gs-check { font-size: 0.85rem; min-width: 14px; color: var(--muted); }
+.gs-done .gs-check { color: var(--ok); }
+.gs-done a { color: var(--muted); text-decoration: line-through; }
+.gs-note { font-size: 0.82rem; }
