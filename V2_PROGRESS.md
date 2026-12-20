@@ -1194,3 +1194,50 @@ If a future deployment fails:
 3. **Verification**: Confirm `/enquiries` loads and existing 250 enquiries are visible.
 
 > V2 migrations are additive (no drops, no rewrites). A V2→V1 rollback leaves new columns/tables in the DB; V1 code ignores them safely.
+
+---
+
+## Production Release — Authenticated Verification  (2026-12-20)
+
+### Login incident note
+On first access after deployment, Viraj reported "Incorrect email or password" with the admin sidebar visible. **Root cause: not a bug.** The `/login` route (inherited from V1) does not redirect away already-authenticated users. The session from the previous deployment was still valid (same `SECRET_KEY`), so the sidebar correctly rendered the active session while the form was visible. Viraj's account logged in successfully at 15:51:10 (audit log confirmed). Three earlier failed attempts (15:48–15:49) preceded the successful login. All four accounts confirmed intact, lowercase emails, correct password hashes.
+
+### Full server-side smoke test results
+
+| Area | Check | Result |
+|------|-------|--------|
+| Auth | Last successful login (Viraj admin) | ✅ 15:51:10 |
+| Auth | All 4 accounts active, hashes intact | ✅ |
+| Auth | Rate limiter: 3 of 10 threshold used | ✅ Within limit |
+| Enquiries | Total count | ✅ 250 |
+| Enquiries | All marked is_legacy=1 | ✅ 250/250 |
+| Enquiries | Status distribution | confirmed=163, qualified=87 |
+| Enquiries | Date range | 2026-08-10 → 2026-11-20 |
+| Orders | Confirmed items | ✅ 353 |
+| Orders | Dispatched items | ✅ 353 |
+| Follow-ups | Overdue (correctly 0 for legacy data) | ✅ |
+| Product categories | Seeded (Wheels, Rollers, Sheets, Pads, Sleeves…) | ✅ 19 active |
+| Product mappings | All pending, none auto-approved | ✅ 45/45 pending |
+| Customers master | Empty — correct (new V2 table, manual entry) | ✅ |
+| Salespeople | Empty — correct (new V2 table, manual entry) | ✅ |
+| Finance / Tally | 0 batches, 0 vouchers, 0 snapshots | ✅ |
+| Finance hub | Shows explicit "not imported yet" messaging | ✅ |
+| Inventory | 0 materials, 0 counts — correct at launch | ✅ |
+| Settings | company_name=Vardhaman Elastomer LLP | ✅ |
+| Settings | v2_live_date=2026-12-20 | ✅ |
+| Settings | weekly_email_enabled=0 | ✅ |
+| Registration | DISABLE_REGISTRATION=1 | ✅ |
+| Email | SMTP_HOST absent | ✅ |
+| Staging | STAGING absent | ✅ |
+| Demo records | 0 | ✅ |
+| Upload dirs | /data/feedback_uploads — WRITABLE | ✅ |
+| Upload dirs | /data/finance_uploads — WRITABLE | ✅ |
+
+### Known gaps (non-blocking)
+- Customer and salesperson masters empty — to be populated by partners as business resumes
+- Raw material inventory master empty — to be populated before first stock count
+- Finance / Tally data: awaiting actual Tally export files; finance module ready
+- 45 historical product mappings await Dhairya's review via `/reconcile/products`
+- Weekly email: SMTP config optional — enable in Settings when ready
+
+### 30-day business usage period commenced: 2026-12-20
