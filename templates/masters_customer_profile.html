@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ customer.company_name }}</h1>
+<a href="{{ url_for('masters_customers') }}">&larr; Back to Customers</a>
+
+<div class="two-panel" style="margin-top:16px">
+  <div class="panel-main">
+    <section>
+      <h2>Details</h2>
+      <form method="POST" action="{{ url_for('masters_customers_edit', cid=customer.id) }}" class="stacked-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Company Name * <input type="text" name="company_name" value="{{ customer.company_name }}" required></label>
+        <label>Industry
+          <select name="industry_id">
+            <option value="">-- none --</option>
+            {% for ind in industries %}
+            <option value="{{ ind.id }}" {% if ind.id == customer.industry_id %}selected{% endif %}>{{ ind.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Contact Person <input type="text" name="contact_person" value="{{ customer.contact_person or '' }}"></label>
+        <label>Phone <input type="tel" name="phone" value="{{ customer.phone or '' }}"></label>
+        <label>Email <input type="email" name="email" value="{{ customer.email or '' }}"></label>
+        <div class="form-row">
+          <button type="submit" class="btn btn-primary">Save Changes</button>
+          <form method="POST" action="{{ url_for('masters_customers_toggle', cid=customer.id) }}" style="display:inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn">{{ 'Deactivate' if customer.is_active else 'Activate' }}</button>
+          </form>
+        </div>
+      </form>
+    </section>
+
+    <section style="margin-top:24px">
+      <h2>Aliases</h2>
+      {% if aliases %}
+      <ul>
+        {% for a in aliases %}
+        <li>{{ a.alias }}
+          <form method="POST" action="{{ url_for('masters_customers_alias_delete', cid=customer.id, aid=a.id) }}" style="display:inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn-link danger">&times; Remove</button>
+          </form>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="muted">No aliases.</p>{% endif %}
+      <form method="POST" action="{{ url_for('masters_customers_alias_add', cid=customer.id) }}" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="text" name="alias" placeholder="New alias...">
+        <button type="submit" class="btn btn-small">Add Alias</button>
+      </form>
+    </section>
+  </div>
+
+  <div class="panel-side">
+    <section>
+      <h2>Intelligence</h2>
+      <p>Industry: {{ customer.industry_name or '-' }}</p>
+      <p>Status: {% if customer.is_active %}<span class="badge badge-success">Active</span>{% else %}<span class="badge badge-muted">Inactive</span>{% endif %}</p>
+      <p>Linked Enquiries: {{ enquiries|length }}</p>
+      <p>Confirmed Lines: {{ confirmed_items|length }}</p>
+      <p>Total Confirmed Value: Rs. {{ confirmed_value|inr }}</p>
+      <p>Last Enquiry: {{ last_enquiry|fdate if last_enquiry else '-' }}</p>
+      <p>Last Order: {{ last_order[:10]|fdate if last_order else '-' }}</p>
+      {% if products_purchased %}
+      <p>Products Purchased:
+        {% for p in products_purchased %}
+        <span class="tag" style="background:var(--accent-tint);color:var(--accent)">{{ p.pname }}</span>
+        {% endfor %}
+      </p>
+      {% endif %}
+      <p>Repeat Business:
+        {% if repeat_count > 1 %}
+        <span class="tag" style="background:var(--ok-tint);color:var(--ok)">Yes ({{ repeat_count }} orders)</span>
+        {% else %}
+        <span class="tag" style="background:#f1f3f5;color:var(--muted)">No</span>
+        {% endif %}
+      </p>
+      {% if reactivation %}
+      <p><span class="tag" style="background:var(--danger-tint);color:var(--danger)">Needs Reactivation</span></p>
+      {% endif %}
+    </section>
+  </div>
+</div>
+
+{% if tally_outstanding %}
+<section style="margin-top:24px">
+  <h2>Tally Outstanding
+    {% if tally_snap_date %}<span class="text-muted" style="font-size:0.8em;font-weight:normal"> (snapshot: {{ tally_snap_date }})</span>{% endif %}
+  </h2>
+  <div style="margin-bottom:0.75rem">
+    <strong>Total: ₹{{ tally_outstanding_total_paise | fmt_inr }}</strong>
+  </div>
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>Ref No</th><th>Invoice Date</th><th>Due Date</th>
+        <th style="text-align:right">Pending (₹)</th><th>Overdue Days</th><th>Bucket</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for it in tally_outstanding %}
+    <tr>
+      <td>{{ it.ref_no or '—' }}</td>
+      <td>{{ it.invoice_date or '—' }}</td>
+      <td>{{ it.due_date or '—' }}</td>
+      <td style="text-align:right">{{ it.pending_paise | fmt_inr }}</td>
+      <td style="text-align:right">{{ it.overdue_days if it.overdue_days else '—' }}</td>
+      <td>
+        {% if it.bucket == '90+ days' %}<span class="badge badge-error">{{ it.bucket }}</span>
+        {% elif it.bucket == 'Not due' %}<span class="badge badge-success">{{ it.bucket }}</span>
+        {% else %}<span class="badge badge-warn">{{ it.bucket }}</span>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p style="margin-top:0.5rem"><a href="{{ url_for('finance_outstanding') }}">View full outstanding report</a></p>
+</section>
+{% endif %}
+
+{% if enquiries %}
+<section style="margin-top:24px">
+  <h2>Enquiry History</h2>
+  <table class="data-table">
+    <thead><tr><th>Date</th><th>Partner</th><th>Customer Name</th><th>Company</th></tr></thead>
+    <tbody>
+    {% for e in enquiries %}
+    <tr>
+      <td><a href="{{ url_for('enquiry_detail', eid=e.id) }}">{{ e.enquiry_date|fdate }}</a></td>
+      <td>{{ e.partner_name }}</td>
+      <td>{{ e.customer_name }}</td>
+      <td>{{ e.company_name or '-' }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+{% endblock %}

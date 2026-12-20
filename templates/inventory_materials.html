@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Raw Material Master</h1>
+  <a href="{{ url_for('inventory_hub') }}" class="btn">← Inventory</a>
+</div>
+
+<div class="panel" style="margin-bottom:1.5rem">
+  <h2 style="margin-top:0">Add Material</h2>
+  <form method="POST" action="{{ url_for('inventory_material_add') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:8px">
+      <label>Name *<input type="text" name="name" required placeholder="e.g. Polyurethane"></label>
+      <label>Grade<input type="text" name="grade" placeholder="e.g. 60A Shore"></label>
+      <label>Category<input type="text" name="category" placeholder="e.g. PU"></label>
+      <label>Supplier<input type="text" name="supplier"></label>
+      <label>Pkg Type
+        <select name="packaging_type">
+          <option value="">—</option>
+          <option value="drum">Drum</option>
+          <option value="tin">Tin</option>
+          <option value="bag">Bag</option>
+          <option value="loose">Loose</option>
+          <option value="other">Other</option>
+        </select>
+      </label>
+      <label>Net Wt/Pkg (kg)<input type="number" name="net_weight_kg" step="0.001" min="0" placeholder="e.g. 200"></label>
+      <label>Purchase Rate (₹/kg)<input type="number" name="purchase_rate" step="0.01" min="0"></label>
+      <label>Unit<input type="text" name="unit" placeholder="kg"></label>
+      <label>Low Stock (kg)<input type="number" name="low_stock_threshold_kg" step="0.001" min="0"></label>
+    </div>
+    <label style="display:block;margin-bottom:8px">Notes<input type="text" name="notes" style="width:100%"></label>
+    <button type="submit" class="btn btn-primary">Add Material</button>
+  </form>
+</div>
+
+{% if materials %}
+<div class="table-wrap">
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>Name</th><th>Grade</th><th>Category</th><th>Pkg Type</th>
+        <th>Net Wt (kg)</th><th>Rate (₹/kg)</th><th>Unit</th>
+        <th>Low Stock (kg)</th><th>Status</th><th>Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for m in materials %}
+    <tr {% if not m.is_active %}style="opacity:0.5"{% endif %}>
+      <td>{{ m.name }}</td>
+      <td>{{ m.grade or '—' }}</td>
+      <td>{{ m.category or '—' }}</td>
+      <td>{{ m.packaging_type or '—' }}</td>
+      <td>{{ m.net_weight_kg if m.net_weight_kg else '<span class="text-muted">not set</span>'|safe }}</td>
+      <td>{{ m.purchase_rate if m.purchase_rate else '<span class="text-muted">not set</span>'|safe }}</td>
+      <td>{{ m.unit or '—' }}</td>
+      <td>{{ m.low_stock_threshold_kg or '—' }}</td>
+      <td>
+        {% if m.is_active %}<span class="badge badge-success">Active</span>
+        {% else %}<span class="badge badge-muted">Inactive</span>{% endif %}
+      </td>
+      <td style="display:flex;gap:4px">
+        <a href="{{ url_for('inventory_material_edit', mid=m.id) }}" class="btn btn-small">Edit</a>
+        <form method="POST" action="{{ url_for('inventory_material_toggle', mid=m.id) }}" style="display:inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn btn-small">{{ 'Deactivate' if m.is_active else 'Activate' }}</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p class="empty-state">No materials defined yet. Add the first material above.</p>
+{% endif %}
+{% endblock %}

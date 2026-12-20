@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Growth Calculator</h1>
+  <a href="{{ url_for('sales_page') }}" class="btn">Back to Sales</a>
+</div>
+<p class="muted small">Adjust the inputs below to explore what it takes to hit your annual target. All calculations are client-side.</p>
+
+<div class="calc-grid">
+  <div class="calc-inputs">
+    <label>Annual revenue target (Rs.)
+      <input type="number" id="gc-target" value="50000000" min="0" step="100000" oninput="calcGrowth()">
+    </label>
+    <label>Average order value (Rs.)
+      <input type="number" id="gc-aov" value="150000" min="1" step="1000" oninput="calcGrowth()">
+    </label>
+    <label>Enquiry-to-order conversion rate (%)
+      <input type="number" id="gc-conv" value="30" min="1" max="100" step="1" oninput="calcGrowth()">
+    </label>
+    <label>Average enquiries per month
+      <input type="number" id="gc-epm" value="40" min="1" step="1" oninput="calcGrowth()">
+    </label>
+  </div>
+  <div class="calc-results" id="gc-results">
+  </div>
+</div>
+
+<style>
+.calc-grid { display:grid; grid-template-columns:1fr 1fr; gap:32px; max-width:900px; margin-top:24px; }
+.calc-inputs { display:flex; flex-direction:column; gap:16px; }
+.calc-results { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:24px; }
+.calc-results .cr-row { display:flex; justify-content:space-between; padding:10px 0; border-bottom:1px solid var(--line-soft); }
+.calc-results .cr-row:last-child { border-bottom:0; }
+.cr-label { color:var(--muted); font-size:0.95rem; }
+.cr-value { font-weight:700; font-size:1.1rem; font-variant-numeric:tabular-nums; }
+.cr-gap { color:var(--danger); }
+.cr-surplus { color:var(--ok); }
+@media (max-width:720px) { .calc-grid { grid-template-columns:1fr; } }
+</style>
+
+<script>
+function fmt(n) {
+  if (n >= 10000000) return (n/10000000).toFixed(2).replace(/\.?0+$/,'') + ' Cr';
+  if (n >= 100000) return (n/100000).toFixed(2).replace(/\.?0+$/,'') + ' L';
+  return n.toLocaleString('en-IN');
+}
+function calcGrowth() {
+  var target = parseFloat(document.getElementById('gc-target').value) || 0;
+  var aov = parseFloat(document.getElementById('gc-aov').value) || 1;
+  var conv = parseFloat(document.getElementById('gc-conv').value) || 1;
+  var epm = parseFloat(document.getElementById('gc-epm').value) || 0;
+
+  var ordersNeeded = Math.ceil(target / aov);
+  var enquiriesNeeded = Math.ceil(ordersNeeded / (conv / 100));
+  var enquiriesPerMonth = Math.ceil(enquiriesNeeded / 12);
+  var ordersPerMonth = Math.ceil(ordersNeeded / 12);
+  var currentProjected = epm * 12 * (conv / 100) * aov;
+  var gap = target - currentProjected;
+
+  var gapClass = gap > 0 ? 'cr-gap' : 'cr-surplus';
+  var gapLabel = gap > 0 ? 'Gap to close' : 'Surplus above target';
+
+  document.getElementById('gc-results').innerHTML =
+    '<div class="cr-row"><span class="cr-label">Orders needed per year</span><span class="cr-value">' + ordersNeeded + '</span></div>' +
+    '<div class="cr-row"><span class="cr-label">Orders needed per month</span><span class="cr-value">' + ordersPerMonth + '</span></div>' +
+    '<div class="cr-row"><span class="cr-label">Enquiries needed per year</span><span class="cr-value">' + enquiriesNeeded + '</span></div>' +
+    '<div class="cr-row"><span class="cr-label">Enquiries needed per month</span><span class="cr-value">' + enquiriesPerMonth + '</span></div>' +
+    '<div class="cr-row"><span class="cr-label">Projected revenue (current pace)</span><span class="cr-value">Rs. ' + fmt(Math.round(currentProjected)) + '</span></div>' +
+    '<div class="cr-row"><span class="cr-label">' + gapLabel + '</span><span class="cr-value ' + gapClass + '">Rs. ' + fmt(Math.abs(Math.round(gap))) + '</span></div>';
+}
+calcGrowth();
+</script>
+{% endblock %}

@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Commission Dashboard</h1>
+  <a href="{{ url_for('finance_receipts') }}" class="btn">Receipts</a>
+</div>
+
+{# Summary cards #}
+<div class="stats-grid stats-4" style="margin-bottom:24px">
+  <div class="stat-card">
+    <div class="stat-label">Eligible Receipts (filtered)</div>
+    <div class="stat-value" style="font-size:1rem">₹{{ summary.total_eligible_paise | fmt_inr }}</div>
+  </div>
+  <div class="stat-card {% if summary.pending_paise > 0 %}stat-warn{% endif %}">
+    <div class="stat-label">Pending Approval</div>
+    <div class="stat-value" style="font-size:1rem">₹{{ summary.pending_paise | fmt_inr }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Approved (unpaid)</div>
+    <div class="stat-value" style="font-size:1rem">₹{{ summary.unpaid_approved_paise | fmt_inr }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Paid</div>
+    <div class="stat-value" style="font-size:1rem">₹{{ summary.paid_paise | fmt_inr }}</div>
+  </div>
+</div>
+
+{# Filters #}
+<form method="GET" class="filter-bar" style="margin-bottom:16px;flex-wrap:wrap;gap:8px">
+  <select name="salesperson_id">
+    <option value="">All Salespeople</option>
+    {% for sp in salespeople %}
+    <option value="{{ sp.id }}" {% if sp_id_filter == sp.id|string %}selected{% endif %}>{{ sp.name }}</option>
+    {% endfor %}
+  </select>
+  <select name="financial_year">
+    <option value="">All Years</option>
+    {% for fy in available_fy %}
+    <option value="{{ fy }}" {% if fy_filter == fy %}selected{% endif %}>{{ fy }}</option>
+    {% endfor %}
+  </select>
+  <select name="quarter">
+    <option value="">All Quarters</option>
+    {% for q in ['Q1','Q2','Q3','Q4'] %}
+    <option value="{{ q }}" {% if quarter_filter == q %}selected{% endif %}>{{ q }}</option>
+    {% endfor %}
+  </select>
+  <select name="status">
+    <option value="">All Statuses</option>
+    <option value="pending_approval" {% if status_filter=='pending_approval' %}selected{% endif %}>Pending Approval</option>
+    <option value="approved" {% if status_filter=='approved' %}selected{% endif %}>Approved</option>
+    <option value="paid" {% if status_filter=='paid' %}selected{% endif %}>Paid</option>
+    <option value="reversed" {% if status_filter=='reversed' %}selected{% endif %}>Reversed</option>
+  </select>
+  <button type="submit" class="btn">Filter</button>
+  <a href="{{ url_for('finance_commission') }}" class="btn">Clear</a>
+</form>
+
+{# Download form #}
+<details style="margin-bottom:16px;border:1px solid var(--line);border-radius:8px;padding:12px">
+  <summary style="cursor:pointer;font-weight:600">Download Quarterly XLSX</summary>
+  <form method="POST" action="{{ url_for('finance_commission_download') }}" style="margin-top:12px;display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Salesperson *
+      <select name="salesperson_id" required>
+        <option value="">— select —</option>
+        {% for sp in salespeople %}
+        <option value="{{ sp.id }}" {% if sp_id_filter == sp.id|string %}selected{% endif %}>{{ sp.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Financial Year *
+      <select name="financial_year" required>
+        <option value="">— select —</option>
+        {% for fy in available_fy %}
+        <option value="{{ fy }}" {% if fy_filter == fy %}selected{% endif %}>{{ fy }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Quarter *
+      <select name="quarter" required>
+        <option value="">— select —</option>
+        {% for q in ['Q1','Q2','Q3','Q4'] %}
+        <option value="{{ q }}" {% if quarter_filter == q %}selected{% endif %}>{{ q }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label style="display:flex;align-items:center;gap:6px;margin-bottom:0">
+      <input type="checkbox" name="draft_mode" value="1"> Include pending (draft report)
+    </label>
+    <button type="submit" class="btn btn-primary">Download XLSX</button>
+  </form>
+</details>
+
+{# Commission entries table #}
+{% if entries %}
+<div class="table-wrap">
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>Payment Date</th><th>Customer</th><th>Invoice Ref</th>
+        <th>FY</th><th>Quarter</th><th>SP</th>
+        <th>Eligible (₹)</th><th>Comm %</th><th>Commission (₹)</th>
+        <th>Status</th><th>Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for e in entries %}
+    <tr>
+      <td class="cell-date">{{ e.payment_date }}</td>
+      <td>{{ e.customer_name_raw }}</td>
+      <td>{{ e.invoice_ref }}</td>
+      <td>{{ e.financial_year }}</td>
+      <td>{{ e.quarter }}</td>
+      <td>{{ e.sp_name }}</td>
+      <td style="text-align:right">{{ e.eligible_amount_paise | fmt_inr }}</td>
+      <td style="text-align:right">{{ e.commission_pct }}%</td>
+      <td style="text-align:right">{{ e.commission_amount_paise | fmt_inr }}</td>
+      <td>
+        {% if e.status == 'paid' %}<span class="badge badge-success">Paid</span>
+        {% elif e.status == 'approved' %}<span class="badge badge-success">Approved</span>
+        {% elif e.status == 'reversed' %}<span class="badge badge-error">Reversed</span>
+        {% else %}<span class="badge badge-warn">Pending</span>{% endif %}
+      </td>
+      <td>
+        {% if e.status == 'pending_approval' and is_admin %}
+        <form method="POST" action="{{ url_for('finance_commission_approve', eid=e.id) }}" style="display:inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn btn-small">Approve</button>
+        </form>
+        {% elif e.status == 'approved' and is_admin %}
+        <a href="{{ url_for('finance_receipt_detail', rid=0) }}" class="link-quiet">Pay</a>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p class="empty-state">No commission entries match the current filters.</p>
+{% endif %}
+
+<p style="margin-top:16px"><a href="{{ url_for('finance_hub') }}">&larr; Finance</a></p>
+{% endblock %}

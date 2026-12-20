@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Import Tally Data</h1>
+  <a href="{{ url_for('finance_hub') }}" class="btn">← Finance</a>
+</div>
+
+<div class="panel" style="max-width:640px">
+  <form method="POST" action="{{ url_for('finance_import') }}" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <div class="form-group">
+      <label><strong>Select files to import</strong>
+        <span class="text-muted" style="font-weight:normal">
+          — Sales Register (.xls/.xlsx) and/or Bills Receivable (.xls/.xlsx)
+        </span>
+      </label>
+      <input type="file" name="files" accept=".xls,.xlsx"
+             multiple required style="margin-top:6px;display:block">
+      <div class="text-muted" style="font-size:0.82em;margin-top:4px">
+        Up to 12 files, 10 MB each. OOXML format required (files are detected by content, not extension).
+      </div>
+    </div>
+
+    <div class="alert" style="background:#f0f9ff;border-color:#bae0ff;margin:16px 0">
+      <strong>No data is applied immediately.</strong>
+      After upload you will see a preview with validation results.
+      You must review and explicitly approve each batch before the data is recorded.
+    </div>
+
+    <button type="submit" class="btn btn-primary">Upload and Preview</button>
+    <a href="{{ url_for('finance_hub') }}" class="btn" style="margin-left:8px">Cancel</a>
+  </form>
+</div>
+
+<div class="panel" style="max-width:640px;margin-top:20px">
+  <h3 style="margin-top:0">Expected file formats</h3>
+  <table class="data-table" style="font-size:0.88em">
+    <thead>
+      <tr>
+        <th>Report</th>
+        <th>Row 7 label</th>
+        <th>Data columns</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Sales Register</td>
+        <td>Sales Register</td>
+        <td>Date · Particulars · Vch Type · Vch No. · Debit · Credit</td>
+      </tr>
+      <tr>
+        <td>Bills Receivable</td>
+        <td>Bills Receivable</td>
+        <td>Date · Ref. No. · Party Name · Pending Amount · Due on · Overdue by days</td>
+      </tr>
+    </tbody>
+  </table>
+  <p class="text-muted" style="font-size:0.82em;margin-top:8px">
+    Rows 1–6 contain company information. The report title is in row 7.
+    Data rows begin after the column headings (row 11 for Sales Register, row 12 for Bills Receivable).
+  </p>
+</div>
+{% endblock %}

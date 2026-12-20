@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>New Stock Count</h1>
+  <a href="{{ url_for('inventory_hub') }}" class="btn">← Inventory</a>
+</div>
+
+{# XLSX import form #}
+<div class="panel" style="margin-bottom:1.5rem">
+  <h2 style="margin-top:0">Import from XLSX</h2>
+  <form method="POST" action="{{ url_for('inventory_stock_import') }}" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">
+      <label>Count Date *<input type="date" name="count_date" required value="{{ today }}"></label>
+      <label>File (.xlsx) *<input type="file" name="file" accept=".xlsx" required></label>
+      <button type="submit" class="btn btn-primary">Import</button>
+    </div>
+  </form>
+  <p class="text-muted" style="margin-top:4px;font-size:0.85em">
+    <a href="{{ url_for('inventory_template_download') }}">Download blank template</a> first.
+    Max 5 MB. Material names must match the master exactly.
+  </p>
+</div>
+
+{# Manual entry form #}
+<div class="panel">
+  <h2 style="margin-top:0">Manual Entry</h2>
+  {% if materials %}
+  <form method="POST" action="{{ url_for('inventory_stock_add') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div style="display:flex;gap:8px;align-items:flex-end;margin-bottom:1rem">
+      <label>Count Date *<input type="date" name="count_date" required value="{{ today }}"></label>
+      <label>Notes<input type="text" name="notes" style="width:280px" placeholder="Optional notes"></label>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table" style="font-size:0.85em">
+        <thead>
+          <tr>
+            <th>Material</th>
+            <th>Grade</th>
+            <th>Sealed Pkgs</th>
+            <th>Open Drum Weights (kg, comma-sep)</th>
+            <th>Colour Mixed (kg)</th>
+            <th>Loose (kg)</th>
+            <th>Colour Label</th>
+            <th>Notes</th>
+            <th>Rate Override (₹/kg)</th>
+          </tr>
+        </thead>
+        <tbody>
+        {% for m in materials %}
+        <tr>
+          <td>{{ m.name }}</td>
+          <td class="text-muted">{{ m.grade or '' }}</td>
+          <td><input type="number" name="sealed_{{ m.id }}" min="0" value="0" style="width:60px"></td>
+          <td><input type="text" name="open_{{ m.id }}" placeholder="e.g. 45.2,38.7" style="width:160px"></td>
+          <td><input type="number" name="mixed_{{ m.id }}" min="0" step="0.001" style="width:70px"></td>
+          <td><input type="number" name="loose_{{ m.id }}" min="0" step="0.001" style="width:70px"></td>
+          <td><input type="text" name="colour_{{ m.id }}" placeholder="e.g. Blue" style="width:80px"></td>
+          <td><input type="text" name="notes_{{ m.id }}" style="width:120px"></td>
+          <td><input type="number" name="rate_{{ m.id }}" min="0" step="0.01" style="width:80px"></td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div style="margin-top:12px">
+      <button type="submit" class="btn btn-primary">Save Draft</button>
+      <span class="text-muted" style="margin-left:8px;font-size:0.85em">Materials with all zeros will be skipped.</span>
+    </div>
+  </form>
+  {% else %}
+  <p class="text-muted">No active materials defined. <a href="{{ url_for('inventory_material_add') }}">Add materials first.</a></p>
+  {% endif %}
+</div>
+{% endblock %}

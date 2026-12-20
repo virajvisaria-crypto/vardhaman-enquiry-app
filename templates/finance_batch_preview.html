@@ -1,0 +1,237 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Import Preview — Batch #{{ batch.id }}</h1>
+  <a href="{{ url_for('finance_batches_list') }}" class="btn">← All Batches</a>
+</div>
+
+{# Status banner #}
+{% if batch.status == 'approved' %}
+<div class="alert alert-success">Approved by {{ batch.approved_by }} on {{ batch.approved_at }}.</div>
+{% elif batch.status == 'rejected' %}
+<div class="alert alert-error">Rejected: {{ batch.rejection_reason }}</div>
+{% endif %}
+
+{# Metadata panel #}
+<div class="panel">
+  <h2 style="margin-top:0">Batch details</h2>
+  <dl class="detail-grid">
+    <dt>File</dt><dd>{{ batch.source_filename }}</dd>
+    <dt>Type</dt><dd>{{ 'Sales Register' if batch.report_type == 'sales_register' else 'Bills Receivable' }}</dd>
+    {% if batch.report_type == 'sales_register' %}
+    <dt>Period</dt><dd>{{ batch.report_period_start or '—' }} to {{ batch.report_period_end or '—' }}</dd>
+    <dt>Financial Year</dt><dd>{{ batch.financial_year or '—' }}</dd>
+    {% else %}
+    <dt>Snapshot Date</dt><dd>{{ batch.snapshot_date or '—' }}</dd>
+    <dt>Period</dt><dd>{{ batch.report_period_start or '—' }} to {{ batch.report_period_end or '—' }}</dd>
+    {% endif %}
+    <dt>Rows</dt><dd>{{ batch.row_count }}</dd>
+    <dt>Source Total</dt><dd>₹{{ "{:,.2f}".format((batch.source_total_paise or 0) / 100) }}</dd>
+    <dt>Calculated Total</dt>
+    <dd>
+      ₹{{ "{:,.2f}".format((batch.calc_total_paise or 0) / 100) }}
+      {% if batch.source_total_paise and batch.calc_total_paise and batch.source_total_paise != batch.calc_total_paise %}
+      <span class="badge badge-warn">mismatch</span>
+      {% elif batch.source_total_paise and batch.calc_total_paise %}
+      <span class="badge badge-success">matches</span>
+      {% endif %}
+    </dd>
+    <dt>File checksum (SHA-256)</dt><dd style="font-family:monospace;font-size:0.78em;word-break:break-all">{{ batch.file_checksum }}</dd>
+    <dt>Submitted</dt><dd>{{ batch.submitted_at }}</dd>
+  </dl>
+
+  {% if batch.report_type == 'sales_register' %}
+  <div class="stat-row" style="margin-top:12px">
+    {% if dup_count > 0 %}
+    <div class="stat-card stat-warn">
+      <div class="stat-value">{{ dup_count }}</div>
+      <div class="stat-label">Duplicate Vouchers</div>
+    </div>
+    {% endif %}
+    {% if unmatched_count > 0 %}
+    <div class="stat-card">
+      <div class="stat-value">{{ unmatched_count }}</div>
+      <div class="stat-label">Unmatched Customer Names</div>
+    </div>
+    {% endif %}
+  </div>
+  {% else %}
+  {% if unmatched_count > 0 %}
+  <div class="stat-row" style="margin-top:12px">
+    <div class="stat-card">
+      <div class="stat-value">{{ unmatched_count }}</div>
+      <div class="stat-label">Unmatched Customer Names</div>
+    </div>
+  </div>
+  {% endif %}
+  {% endif %}
+</div>
+
+{# Validation warnings #}
+{% if warnings %}
+<div class="panel" style="margin-top:16px">
+  <h3 style="margin-top:0;color:#b45309">Validation Warnings</h3>
+  <ul style="margin:0;padding-left:20px">
+    {% for w in warnings %}
+    <li style="margin-bottom:4px">{{ w }}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+{# Approval / rejection controls #}
+{% if batch.status == 'pending' %}
+<div class="panel" style="margin-top:16px;border-color:#22c55e">
+  <h3 style="margin-top:0">Approve or Reject</h3>
+  {% if warnings %}
+  <p class="text-muted" style="margin-bottom:12px">
+    There are validation warnings above. Review them before approving.
+    {% if dup_count > 0 %}Duplicate vouchers will be flagged but will not double-count in reports.{% endif %}
+    Unmatched customers will remain visible in financial totals.
+  </p>
+  {% endif %}
+  <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start">
+    <form method="POST" action="{{ url_for('finance_batch_approve', bid=batch.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn btn-primary"
+              onclick="return confirm('Approve this import batch? This will make the data part of finance records.')">
+        Approve Import
+      </button>
+    </form>
+    <form method="POST" action="{{ url_for('finance_batch_reject', bid=batch.id) }}"
+          style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="text" name="rejection_reason" placeholder="Rejection reason"
+             style="min-width:200px" required>
+      <button type="submit" class="btn"
+              onclick="return confirm('Reject this import batch?')">
+        Reject
+      </button>
+    </form>
+  </div>
+</div>
+{% endif %}
+
+{# Data preview #}
+{% if batch.report_type == 'sales_register' and vouchers %}
+<div class="panel" style="margin-top:16px">
+  <h3 style="margin-top:0">Preview — Sales Vouchers (first 50)</h3>
+  <div class="table-wrap">
+    <table class="data-table" style="font-size:0.85em">
+      <thead>
+        <tr>
+          <th>Date</th>
+          <th>Voucher No.</th>
+          <th>Type</th>
+          <th>Customer (Tally)</th>
+          <th>Matched Customer</th>
+          <th>Confidence</th>
+          <th>Credit (₹)</th>
+          <th>Dup?</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for v in vouchers %}
+        <tr class="{{ 'row-warn' if v.is_duplicate }}">
+          <td>{{ v.voucher_date }}</td>
+          <td>{{ v.voucher_no }}</td>
+          <td>{{ v.voucher_type }}</td>
+          <td>{{ v.customer_name_raw }}</td>
+          <td>{{ v.matched_customer_name or '—' }}</td>
+          <td>
+            {% if v.match_confidence == 'exact' %}<span class="badge badge-success">exact</span>
+            {% elif v.match_confidence == 'alias' %}<span class="badge badge-success">alias</span>
+            {% elif v.match_confidence == 'fuzzy' %}<span class="badge badge-warn">fuzzy</span>
+            {% else %}<span class="badge">none</span>{% endif %}
+          </td>
+          <td style="text-align:right">{{ "{:,.2f}".format(v.credit_paise / 100) }}</td>
+          <td>{% if v.is_duplicate %}<span class="badge badge-warn">dup</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if batch.row_count > 50 %}
+  <p class="text-muted" style="font-size:0.82em;margin-top:6px">Showing first 50 of {{ batch.row_count }} rows.</p>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if batch.report_type == 'bills_receivable' and items %}
+<div class="panel" style="margin-top:16px">
+  <h3 style="margin-top:0">Preview — Pending Bills (first 50)</h3>
+  {% if snapshot %}
+  <p class="text-muted" style="margin-bottom:8px">
+    Snapshot date: <strong>{{ snapshot.snapshot_date }}</strong>
+    {% if snapshot.is_current %}<span class="badge badge-success">current</span>{% endif %}
+  </p>
+  {% endif %}
+  <div class="table-wrap">
+    <table class="data-table" style="font-size:0.85em">
+      <thead>
+        <tr>
+          <th>Invoice Date</th>
+          <th>Ref. No.</th>
+          <th>Party (Tally)</th>
+          <th>Matched Customer</th>
+          <th>Confidence</th>
+          <th>Pending (₹)</th>
+          <th>Due Date</th>
+          <th>Overdue Days</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+        <tr class="{{ 'row-warn' if item.overdue_days and item.overdue_days > 0 }}">
+          <td>{{ item.invoice_date }}</td>
+          <td>{{ item.ref_no }}</td>
+          <td>{{ item.customer_name_raw }}</td>
+          <td>{{ item.matched_customer_name or '—' }}</td>
+          <td>
+            {% if item.match_confidence == 'exact' %}<span class="badge badge-success">exact</span>
+            {% elif item.match_confidence == 'alias' %}<span class="badge badge-success">alias</span>
+            {% elif item.match_confidence == 'fuzzy' %}<span class="badge badge-warn">fuzzy</span>
+            {% else %}<span class="badge">none</span>{% endif %}
+          </td>
+          <td style="text-align:right">{{ "{:,.2f}".format(item.pending_paise / 100) }}</td>
+          <td>{{ item.due_date or '—' }}</td>
+          <td>
+            {% if item.overdue_days is not none %}
+              {% if item.overdue_days > 0 %}
+                <span class="badge badge-warn">{{ item.overdue_days }}</span>
+              {% else %}
+                0
+              {% endif %}
+            {% else %}—{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if batch.row_count > 50 %}
+  <p class="text-muted" style="font-size:0.82em;margin-top:6px">Showing first 50 of {{ batch.row_count }} rows.</p>
+  {% endif %}
+</div>
+{% endif %}
+
+{# Audit log #}
+{% if audit_log %}
+<div class="panel" style="margin-top:16px">
+  <h3 style="margin-top:0">Batch History</h3>
+  <table class="data-table" style="font-size:0.85em">
+    <thead><tr><th>When</th><th>Action</th><th>By</th><th>Details</th></tr></thead>
+    <tbody>
+      {% for entry in audit_log %}
+      <tr>
+        <td>{{ entry.created_at }}</td>
+        <td>{{ entry.action }}</td>
+        <td>{{ entry.actor_name or '—' }}</td>
+        <td style="font-size:0.9em;color:#6b7280">{{ entry.details or '' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

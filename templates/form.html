@@ -2,8 +2,10 @@
 {% block content %}
 <h1>{{ 'Edit Enquiry' if enquiry else 'Add Enquiry' }}</h1>
 <form method="POST" class="stacked-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <label>Customer name *
-    <input type="text" name="customer_name" required value="{{ enquiry.customer_name if enquiry else '' }}">
+    <input type="text" name="customer_name" id="customer_name" required value="{{ enquiry.customer_name if enquiry else '' }}" autocomplete="off">
+    <div id="customer-suggestions" class="typeahead-results" style="display:none"></div>
   </label>
   <label>Enquiry date
     <input type="date" name="enquiry_date" value="{{ enquiry.enquiry_date if enquiry else today }}">
@@ -38,7 +40,33 @@
       {% endif %}
     </div>
     <label>Product category
-      <input type="text" name="item_{{ n }}_product_category" value="{{ existing.product_category if existing else '' }}" placeholder="e.g. PU Roller, PU Wheel, Sheet">
+      {% set current_cat = existing.product_category if existing else '' %}
+      {% set master_names = product_categories|map(attribute='name')|list if product_categories else [] %}
+      {% set cat_in_master = current_cat in master_names %}
+      <select id="item_{{ n }}_product_category_select" onchange="handleCatChange({{ n }})">
+        <option value="">-- select --</option>
+        {% if current_cat and not cat_in_master %}
+        <optgroup label="Legacy">
+          <option value="{{ current_cat }}" selected>{{ current_cat }}</option>
+        </optgroup>
+        {% endif %}
+        {% if product_categories %}
+          {% set ns = namespace(current_material='') %}
+          {% for cat in product_categories %}
+            {% if cat.material != ns.current_material %}
+              {% if ns.current_material %}</optgroup>{% endif %}
+              <optgroup label="{{ cat.material }}">
+              {% set ns.current_material = cat.material %}
+            {% endif %}
+            <option value="{{ cat.name }}" {% if cat.name == current_cat %}selected{% endif %}>{{ cat.name }}</option>
+          {% endfor %}
+          {% if ns.current_material %}</optgroup>{% endif %}
+        {% endif %}
+        <option value="__other__">Other / type manually</option>
+      </select>
+      <input type="text" id="item_{{ n }}_product_category_custom" placeholder="Type category name"
+             style="display:none; margin-top:4px;" value="">
+      <input type="hidden" name="item_{{ n }}_product_category" id="item_{{ n }}_product_category" value="{{ current_cat }}">
     </label>
     <label>Specs
       <textarea name="item_{{ n }}_specs" rows="2">{{ existing.specs if existing else '' }}</textarea>
@@ -63,6 +91,29 @@
 </form>
 
 <script>
+function handleCatChange(n) {
+  var sel = document.getElementById('item_' + n + '_product_category_select');
+  var custom = document.getElementById('item_' + n + '_product_category_custom');
+  var hidden = document.getElementById('item_' + n + '_product_category');
+  if (sel.value === '__other__') {
+    custom.style.display = '';
+    custom.focus();
+    hidden.value = custom.value;
+    custom.oninput = function() { hidden.value = custom.value; };
+  } else {
+    custom.style.display = 'none';
+    hidden.value = sel.value;
+  }
+}
+// Initialise hidden fields on page load
+document.addEventListener('DOMContentLoaded', function() {
+  for (var n = 1; n <= 10; n++) {
+    var sel = document.getElementById('item_' + n + '_product_category_select');
+    if (!sel) continue;
+    // Sync select -> hidden on load (hidden already has correct value from server)
+    // If hidden value not in select options, it was already set to legacy value
+  }
+});
 function addProductLine() {
   for (let n = 1; n <= 10; n++) {
     const block = document.getElementById('item-block-' + n);
@@ -75,14 +126,58 @@ function addProductLine() {
   }
   alert('Maximum 10 products per enquiry.');
 }
+// Customer typeahead
+(function(){
+  var input = document.getElementById('customer_name');
+  var box = document.getElementById('customer-suggestions');
+  var timer;
+  if (!input || !box) return;
+  input.addEventListener('input', function(){
+    clearTimeout(timer);
+    var q = input.value.trim();
+    if (q.length < 2) { box.style.display = 'none'; return; }
+    timer = setTimeout(function(){
+      fetch('/api/customers/search?q=' + encodeURIComponent(q))
+        .then(function(r){ return r.json(); })
+        .then(function(data){
+          if (!data.length) { box.style.display = 'none'; return; }
+          box.innerHTML = '';
+          data.forEach(function(c){
+            var d = document.createElement('div');
+            d.className = 'typeahead-item';
+            d.textContent = c.company_name + (c.contact_person ? ' (' + c.contact_person + ')' : '');
+            d.onclick = function(){
+              input.value = c.contact_person || c.company_name;
+              var cn = document.querySelector('input[name="company_name"]');
+              if (cn) cn.value = c.company_name;
+              var ph = document.querySelector('input[name="phone"]');
+              if (ph && c.phone) ph.value = c.phone;
+              var em = document.querySelector('input[name="email"]');
+              if (em && c.email) em.value = c.email;
+              box.style.display = 'none';
+            };
+            box.appendChild(d);
+          });
+          box.style.display = '';
+        });
+    }, 250);
+  });
+  document.addEventListener('click', function(e){
+    if (!box.contains(e.target) && e.target !== input) box.style.display = 'none';
+  });
+})();
+
 function removeProductLine(n) {
   const block = document.getElementById('item-block-' + n);
   block.style.display = 'none';
   document.getElementById('item_' + n + '_delete').value = '1';
-  block.querySelectorAll('input, textarea').forEach(function(el) {
-    if (el.name.endsWith('_delete') || el.name.endsWith('_id')) return;
-    el.value = '';
+  block.querySelectorAll('input, textarea, select').forEach(function(el) {
+    if (el.name && (el.name.endsWith('_delete') || el.name.endsWith('_id'))) return;
+    if (el.tagName === 'SELECT') el.selectedIndex = 0;
+    else el.value = '';
   });
+  var hidden = document.getElementById('item_' + n + '_product_category');
+  if (hidden) hidden.value = '';
 }
 </script>
 {% endblock %}

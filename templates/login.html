@@ -3,6 +3,7 @@
 <div class="auth-card">
   <h1>Log in</h1>
   <form method="POST">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Email
       <input type="email" name="email" required autofocus>
     </label>

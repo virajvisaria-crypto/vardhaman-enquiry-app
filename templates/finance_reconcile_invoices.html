@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Invoice Reconciliation</h1>
+  <a href="{{ url_for('finance_hub') }}" class="btn">Finance</a>
+</div>
+
+<p class="text-muted" style="margin-bottom:1rem">
+  Match Tally sales vouchers to app invoice numbers to verify that every invoice has been raised.
+</p>
+
+{% if unmatched %}
+<div class="panel" style="margin-bottom:1.5rem">
+  <h2 style="margin-top:0">Unmatched Vouchers ({{ unmatched | length }})</h2>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Date</th>
+          <th>Voucher No</th>
+          <th>Customer (Tally)</th>
+          <th>Matched Customer</th>
+          <th style="text-align:right">Amount (₹)</th>
+          <th>Match</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for v in unmatched %}
+        <tr>
+          <td>{{ v.voucher_date }}</td>
+          <td>{{ v.voucher_no or '—' }}</td>
+          <td>{{ v.customer_name_raw }}</td>
+          <td>{{ v.matched_company or '<span class="text-muted">—</span>' | safe }}</td>
+          <td style="text-align:right">{{ v.credit_paise | fmt_inr }}</td>
+          <td>
+            <form method="post" action="{{ url_for('finance_reconcile_invoice_match') }}" style="display:flex;gap:4px;align-items:center">
+              <input type="hidden" name="csrf_token" value="{{ session.csrf_token }}">
+              <input type="hidden" name="voucher_id" value="{{ v.id }}">
+              <input type="text" name="invoice_number" placeholder="Invoice No." style="width:120px;font-size:0.85em">
+              <button type="submit" class="btn btn-primary btn-sm">Link</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% else %}
+<div class="panel" style="margin-bottom:1.5rem">
+  <p class="text-muted">All approved vouchers are matched to invoices.</p>
+</div>
+{% endif %}
+
+{% if matched %}
+<div class="panel">
+  <h2 style="margin-top:0">Recent Matches</h2>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Voucher No</th>
+          <th>Voucher Date</th>
+          <th>Amount (₹)</th>
+          <th>Invoice No</th>
+          <th>Invoice Date</th>
+          <th>Matched by</th>
+          <th>Notes</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for m in matched %}
+        <tr>
+          <td>{{ m.voucher_no or '—' }}</td>
+          <td>{{ m.voucher_date }}</td>
+          <td style="text-align:right">{{ m.credit_paise | fmt_inr }}</td>
+          <td>{{ m.invoice_number }}</td>
+          <td>{{ m.inv_date or '—' }}</td>
+          <td>{{ m.matched_by_name or '—' }}</td>
+          <td>{{ m.notes or '—' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

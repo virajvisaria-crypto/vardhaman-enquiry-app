@@ -1,0 +1,213 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Sales & Growth</h1>
+  <div class="header-actions">
+    <a href="{{ url_for('growth_calculator') }}" class="btn">Growth Calculator</a>
+    <a href="{{ url_for('weekly_review') }}" class="btn">Weekly Review</a>
+  </div>
+</div>
+
+{% if v2_live_date %}
+<p class="muted small">Data is most accurate from {{ v2_live_date }} onward. Earlier records may be incomplete.</p>
+{% endif %}
+
+<form class="filter-form" method="GET">
+  <label class="f-date">From
+    <input type="date" name="date_from" value="{{ date_from }}">
+  </label>
+  <label class="f-date">To
+    <input type="date" name="date_to" value="{{ date_to }}">
+  </label>
+  <label>Partner
+    <select name="partner">
+      <option value="">All</option>
+      {% for p in all_partners %}
+      <option value="{{ p.partner_name }}" {{ 'selected' if partner_filter == p.partner_name }}>{{ p.partner_name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% if all_salespeople %}
+  <label>Salesperson
+    <select name="salesperson_id">
+      <option value="">All</option>
+      {% for sp in all_salespeople %}
+      <option value="{{ sp.id }}" {{ 'selected' if sp_filter|string == sp.id|string }}>{{ sp.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endif %}
+  <button type="submit" class="btn btn-primary">Filter</button>
+</form>
+
+{# Pipeline Summary #}
+<h2 class="sec">Pipeline Summary</h2>
+<div class="stats-grid stats-3">
+  <div class="stat-card">
+    <div class="stat-label">Enquiries</div>
+    <div class="stat-value">{{ qualified_count }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Active Pipeline</div>
+    <div class="stat-value">Rs. {{ active_pipeline|inr }}</div>
+    <div class="stat-sub">Quoted value: Rs. {{ quoted_value|inr }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Confirmed</div>
+    <div class="stat-value">{{ confirmed_count }}</div>
+    <div class="stat-sub">Rs. {{ confirmed_value|inr }}{% if partial_count %} ({{ partial_count }} partial){% endif %}</div>
+  </div>
+</div>
+
+{# Lost Enquiries by Reason #}
+{% if lost_by_reason %}
+<h2 class="sec">Lost Enquiries by Reason</h2>
+<div class="bar-chart">
+  {% for r in lost_by_reason %}
+  {% set max_lost = lost_by_reason[0].c if lost_by_reason else 1 %}
+  <div class="bar-row">
+    <div class="bar-label">{{ r.reason_name }}</div>
+    <div class="bar-track"><div class="bar-fill" style="width:{{ (r.c / max_lost * 100)|round }}%"></div></div>
+    <div class="bar-count">{{ r.c }}</div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+{# Follow-up Performance #}
+<h2 class="sec">Follow-up Performance</h2>
+<div class="stats-grid stats-3">
+  <div class="stat-card">
+    <div class="stat-label">Avg days to first follow-up</div>
+    <div class="stat-value">{{ avg_days_to_followup if avg_days_to_followup is not none else '-' }}</div>
+  </div>
+  <div class="stat-card {{ 'stat-card-alert' if no_followup_count > 0 }}">
+    <div class="stat-label">No follow-up recorded</div>
+    <div class="stat-value">{{ no_followup_count }}</div>
+  </div>
+  <div class="stat-card {{ 'stat-card-alert' if overdue_fu > 0 }}">
+    <div class="stat-label">Overdue follow-ups</div>
+    <div class="stat-value">{{ overdue_fu }}</div>
+  </div>
+</div>
+
+{# Product Performance #}
+{% if product_perf %}
+<h2 class="sec">Product Performance</h2>
+<div class="table-wrap">
+  <table class="data-table">
+    <thead><tr><th>Product</th><th>Enquiries</th><th>Quoted</th><th>Confirmed</th></tr></thead>
+    <tbody>
+      {% for p in product_perf %}
+      <tr>
+        <td>{{ p.cat_name }}</td>
+        <td>{{ p.enquiry_count }}</td>
+        <td>Rs. {{ p.quoted_val|inr }}</td>
+        <td>Rs. {{ p.confirmed_val|inr }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{# Industry Performance #}
+{% if industry_perf %}
+<h2 class="sec">Industry Performance</h2>
+<div class="table-wrap">
+  <table class="data-table">
+    <thead><tr><th>Industry</th><th>Enquiries</th><th>Confirmed</th></tr></thead>
+    <tbody>
+      {% for p in industry_perf %}
+      <tr>
+        <td>{{ p.ind_name }}</td>
+        <td>{{ p.enquiry_count }}</td>
+        <td>Rs. {{ p.confirmed_val|inr }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{# Source Performance #}
+{% if source_perf %}
+<h2 class="sec">Source Performance</h2>
+<div class="table-wrap">
+  <table class="data-table">
+    <thead><tr><th>Source</th><th>Enquiries</th><th>Confirmed</th></tr></thead>
+    <tbody>
+      {% for p in source_perf %}
+      <tr>
+        <td>{{ p.src_name }}</td>
+        <td>{{ p.enquiry_count }}</td>
+        <td>Rs. {{ p.confirmed_val|inr }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{# Partner Activity #}
+{% if partner_activity %}
+<h2 class="sec">Partner Activity</h2>
+<div class="table-wrap">
+  <table class="data-table">
+    <thead><tr><th>Partner</th><th>Enquiries</th><th>Confirmed Value</th></tr></thead>
+    <tbody>
+      {% for p in partner_activity %}
+      <tr>
+        <td>{{ p.partner_name or 'Unassigned' }}</td>
+        <td>{{ p.enquiry_count }}</td>
+        <td>Rs. {{ p.confirmed_val|inr }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{# Salesperson Performance #}
+{% if sp_performance %}
+<h2 class="sec">Salesperson Performance <span class="sec-note">Q{{ current_quarter }} {{ quarter_year }}</span></h2>
+<div class="table-wrap">
+  <table class="data-table">
+    <thead><tr><th>Name</th><th>Enquiries</th><th>Confirmed</th><th>Target</th><th>Achievement</th><th>Remaining</th><th title="Customers first seen{% if v2_live_date %} on or after {{ v2_live_date }}{% else %} this quarter{% endif %} (excludes customers reconciled from historical records)">New Customers*</th></tr></thead>
+    <tbody>
+      {% for sp in sp_performance %}
+      <tr>
+        <td>{{ sp.name }}</td>
+        <td>{{ sp.enquiry_count }}</td>
+        <td>Rs. {{ sp.confirmed_value|inr }}</td>
+        <td>Rs. {{ sp.target|inr }}</td>
+        <td>{{ sp.achievement_pct }}%</td>
+        <td>Rs. {{ sp.remaining|inr }}</td>
+        <td>{{ sp.new_customers }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="muted small">* New Customers counts only customers first added{% if v2_live_date %} on or after {{ v2_live_date }}{% else %} during this quarter{% endif %}, to exclude customers reconciled from historical data.</p>
+{% endif %}
+
+{# Customer Concentration #}
+{% if top_customers %}
+<h2 class="sec">Customer Concentration <span class="sec-note">Top 5 by confirmed value</span></h2>
+<div class="table-wrap">
+  <table class="data-table">
+    <thead><tr><th>Customer</th><th>Confirmed Value</th><th>Share</th></tr></thead>
+    <tbody>
+      {% for c in top_customers %}
+      <tr>
+        <td>{{ c.cust_name }}</td>
+        <td>Rs. {{ c.val|inr }}</td>
+        <td>{{ (c.val / total_confirmed_for_share * 100)|round(1) }}%</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

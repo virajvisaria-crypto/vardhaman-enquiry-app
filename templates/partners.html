@@ -31,9 +31,11 @@
         <td class="act-cell"><div class="partner-actions">
           {% if u.id != current_user.id %}
           <form method="POST" action="{{ url_for('partners_toggle_active', uid=u.id) }}" style="display:inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button type="submit" class="btn btn-small">{{ 'Disable' if u.is_active else 'Enable' }}</button>
           </form>
           <form method="POST" action="{{ url_for('partners_toggle_admin', uid=u.id) }}" style="display:inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button type="submit" class="btn btn-small">{{ 'Remove admin' if u.is_admin else 'Make admin' }}</button>
           </form>
           {% else %}
@@ -48,6 +50,7 @@
 
 <h2>Add a partner</h2>
 <form method="POST" action="{{ url_for('partners_add') }}" class="stacked-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <label>Name
     <input type="text" name="name" required>
   </label>

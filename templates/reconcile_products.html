@@ -1,0 +1,162 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Product Reconciliation</h1>
+
+<div class="stats-bar" style="display:flex; gap:16px; margin-bottom:16px; flex-wrap:wrap;">
+  <div class="stat-box"><strong>{{ total_mappings }}</strong> total</div>
+  <div class="stat-box"><strong>{{ approved_count }}</strong> approved</div>
+  <div class="stat-box"><strong>{{ pending_count }}</strong> pending</div>
+  <div class="stat-box"><strong>{{ review_required_count }}</strong> require review</div>
+</div>
+
+<div class="stats-bar" style="display:flex; gap:16px; margin-bottom:16px; flex-wrap:wrap;">
+  <div class="stat-box">Product lines: <strong>{{ before_stats.total_lines }}</strong></div>
+  <div class="stat-box">Confirmed lines: <strong>{{ before_stats.confirmed_lines }}</strong></div>
+  <div class="stat-box">Confirmed value: <strong>Rs. {{ before_stats.confirmed_value|inr }}</strong></div>
+</div>
+
+<div class="toolbar" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px; align-items:center;">
+  <form method="GET" action="{{ url_for('reconcile_products') }}" class="inline-form">
+    <input type="text" name="search" value="{{ search }}" placeholder="Search product names...">
+    <select name="status">
+      <option value="all" {% if status_filter == 'all' %}selected{% endif %}>All statuses</option>
+      <option value="pending" {% if status_filter == 'pending' %}selected{% endif %}>Pending</option>
+      <option value="approved" {% if status_filter == 'approved' %}selected{% endif %}>Approved</option>
+      <option value="rejected" {% if status_filter == 'rejected' %}selected{% endif %}>Rejected</option>
+    </select>
+    <select name="confidence">
+      <option value="">All confidence</option>
+      <option value="high" {% if confidence_filter == 'high' %}selected{% endif %}>High</option>
+      <option value="medium" {% if confidence_filter == 'medium' %}selected{% endif %}>Medium</option>
+      <option value="low" {% if confidence_filter == 'low' %}selected{% endif %}>Low</option>
+      <option value="manual" {% if confidence_filter == 'manual' %}selected{% endif %}>Manual</option>
+    </select>
+    <button type="submit" class="btn">Filter</button>
+  </form>
+
+  <form method="POST" action="{{ url_for('reconcile_products_refresh') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn">Refresh</button>
+  </form>
+
+  <form method="POST" action="{{ url_for('reconcile_products_approve') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="bulk_approve_all" value="1">
+    <button type="submit" class="btn btn-primary">Approve All Clear Suggestions</button>
+  </form>
+</div>
+
+<div style="margin-bottom:16px;">
+  <form method="POST" action="{{ url_for('reconcile_products_apply') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn btn-primary" {% if approved_mappings_count == 0 %}disabled{% endif %}>
+      Apply {{ approved_mappings_count }} Approved Mapping(s) → {{ lines_to_update }} product line(s)
+    </button>
+  </form>
+</div>
+
+<div style="overflow-x:auto;">
+<table class="data-table">
+  <thead>
+    <tr>
+      <th>Original Name</th>
+      <th>Lines</th>
+      <th>Confirmed Value</th>
+      <th>Confidence</th>
+      <th>Product Category</th>
+      <th>Supply Type</th>
+      <th>Status</th>
+      <th>Actions</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for m in mappings %}
+  <tr>
+    <td>
+      {{ m.original_name }}
+      {% if m.review_required %}<span class="badge badge-warning">Review</span>{% endif %}
+    </td>
+    <td>{{ m.affected_lines }}</td>
+    <td>Rs. {{ m.confirmed_value|inr }}</td>
+    <td>
+      {% if m.suggestion_confidence == 'high' %}<span class="badge badge-success">High</span>
+      {% elif m.suggestion_confidence == 'medium' %}<span class="badge badge-info">Medium</span>
+      {% elif m.suggestion_confidence == 'low' %}<span class="badge badge-warning">Low</span>
+      {% elif m.suggestion_confidence == 'manual' %}<span class="badge badge-muted">Manual</span>
+      {% else %}<span class="badge badge-muted">—</span>{% endif %}
+    </td>
+    <td>
+      <form method="POST" action="{{ url_for('reconcile_products_update', mid=m.id) }}" id="form-pc-{{ m.id }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="supply_type_id" value="{{ m.supply_type_id or '' }}">
+        <input type="hidden" name="status" value="{{ m.status }}">
+        <select name="product_category_id" onchange="this.form.submit()">
+          <option value="">-- none --</option>
+          {% set ns = namespace(current_material='') %}
+          {% for cat in product_categories %}
+            {% if cat.material != ns.current_material %}
+              {% if ns.current_material %}</optgroup>{% endif %}
+              <optgroup label="{{ cat.material }}">
+              {% set ns.current_material = cat.material %}
+            {% endif %}
+            <option value="{{ cat.id }}" {% if cat.id == m.product_category_id %}selected{% endif %}>{{ cat.name }}</option>
+          {% endfor %}
+          {% if ns.current_material %}</optgroup>{% endif %}
+        </select>
+      </form>
+    </td>
+    <td>
+      <form method="POST" action="{{ url_for('reconcile_products_update', mid=m.id) }}" id="form-st-{{ m.id }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="product_category_id" value="{{ m.product_category_id or '' }}">
+        <input type="hidden" name="status" value="{{ m.status }}">
+        <select name="supply_type_id" onchange="this.form.submit()">
+          <option value="">-- none --</option>
+          {% for st in supply_types %}
+          <option value="{{ st.id }}" {% if st.id == m.supply_type_id %}selected{% endif %}>{{ st.name }}</option>
+          {% endfor %}
+        </select>
+      </form>
+    </td>
+    <td>
+      {% if m.status == 'approved' %}<span class="badge badge-success">Approved</span>
+      {% elif m.status == 'rejected' %}<span class="badge badge-danger">Rejected</span>
+      {% else %}<span class="badge badge-muted">Pending</span>{% endif %}
+    </td>
+    <td>
+      {% if m.status != 'approved' %}
+      <form method="POST" action="{{ url_for('reconcile_products_update', mid=m.id) }}" style="display:inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="product_category_id" value="{{ m.product_category_id or '' }}">
+        <input type="hidden" name="supply_type_id" value="{{ m.supply_type_id or '' }}">
+        <input type="hidden" name="status" value="approved">
+        <button type="submit" class="btn btn-small btn-primary" {% if not m.product_category_id %}disabled{% endif %}>Approve</button>
+      </form>
+      {% endif %}
+      {% if m.status != 'rejected' %}
+      <form method="POST" action="{{ url_for('reconcile_products_update', mid=m.id) }}" style="display:inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="product_category_id" value="{{ m.product_category_id or '' }}">
+        <input type="hidden" name="supply_type_id" value="{{ m.supply_type_id or '' }}">
+        <input type="hidden" name="status" value="rejected">
+        <button type="submit" class="btn btn-small danger">Reject</button>
+      </form>
+      {% endif %}
+      {% if m.status != 'pending' %}
+      <form method="POST" action="{{ url_for('reconcile_products_update', mid=m.id) }}" style="display:inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="product_category_id" value="{{ m.product_category_id or '' }}">
+        <input type="hidden" name="supply_type_id" value="{{ m.supply_type_id or '' }}">
+        <input type="hidden" name="status" value="pending">
+        <button type="submit" class="btn btn-small">Reset</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% else %}
+  <tr><td colspan="8" class="muted">No product mappings found.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

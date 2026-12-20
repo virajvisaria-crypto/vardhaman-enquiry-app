@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Outstanding Payments</h1>
+  <div style="display:flex;gap:8px">
+    {% if snapshot %}
+    <form method="post" action="{{ url_for('finance_outstanding_download') }}">
+      <input type="hidden" name="csrf_token" value="{{ session.csrf_token }}">
+      <button type="submit" class="btn">Download XLSX</button>
+    </form>
+    {% endif %}
+    <a href="{{ url_for('finance_hub') }}" class="btn">Finance</a>
+  </div>
+</div>
+
+{% if not snapshot %}
+<div class="panel">
+  <p class="text-muted">No Bills Receivable snapshot available. <a href="{{ url_for('finance_import') }}">Import Tally data</a> to get started.</p>
+</div>
+{% else %}
+
+{# Ageing summary cards #}
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1rem;margin-bottom:1.5rem">
+  <div class="stat-card">
+    <div class="stat-label">Total Outstanding</div>
+    <div class="stat-value">₹{{ grand_total_paise | fmt_inr }}</div>
+    <div class="text-muted" style="font-size:0.8em">{{ items | length }} bills</div>
+  </div>
+  {% for label in bucket_order %}
+  <div class="stat-card {% if label == '90+ days' and bucket_totals[label] > 0 %}stat-warn{% endif %}">
+    <div class="stat-label">{{ label }}</div>
+    <div class="stat-value" style="font-size:1.1rem">₹{{ bucket_totals[label] | fmt_inr }}</div>
+  </div>
+  {% endfor %}
+</div>
+
+<p class="text-muted" style="font-size:0.85em;margin-bottom:1rem">
+  Snapshot date: <strong>{{ snapshot.snapshot_date }}</strong>.
+  Overdue days calculated from snapshot date, not today.
+</p>
+
+{% if items %}
+<div class="table-wrap">
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>Customer (Tally)</th>
+        <th>Matched</th>
+        <th>Ref No</th>
+        <th>Invoice Date</th>
+        <th>Due Date</th>
+        <th style="text-align:right">Pending (₹)</th>
+        <th>Overdue Days</th>
+        <th>Bucket</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for it in items %}
+      <tr class="{% if it.bucket == '90+ days' %}row-warn{% elif it.bucket != 'Not due' %}row-caution{% endif %}">
+        <td>{{ it.customer_name_raw }}</td>
+        <td>{{ it.matched_company or '<span class="text-muted">—</span>' | safe }}</td>
+        <td>{{ it.ref_no or '—' }}</td>
+        <td>{{ it.invoice_date or '—' }}</td>
+        <td>{{ it.due_date or '—' }}</td>
+        <td style="text-align:right">{{ it.pending_paise | fmt_inr }}</td>
+        <td style="text-align:right">{{ it.overdue_days if it.overdue_days else '—' }}</td>
+        <td>
+          {% if it.bucket == '90+ days' %}
+            <span class="badge badge-error">{{ it.bucket }}</span>
+          {% elif it.bucket == 'Not due' %}
+            <span class="badge badge-success">{{ it.bucket }}</span>
+          {% else %}
+            <span class="badge badge-warn">{{ it.bucket }}</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr>
+        <th colspan="5" style="text-align:right">Total</th>
+        <th style="text-align:right">{{ grand_total_paise | fmt_inr }}</th>
+        <th colspan="2"></th>
+      </tr>
+    </tfoot>
+  </table>
+</div>
+{% else %}
+<div class="panel">
+  <p class="text-muted">No outstanding bills in this snapshot.</p>
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}

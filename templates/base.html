@@ -10,27 +10,64 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
+  {% if staging_mode %}
+  <div style="position:sticky;top:0;z-index:9999;background:#b91c1c;color:#fff;text-align:center;padding:6px 12px;font-size:0.82rem;font-weight:600;letter-spacing:0.03em">
+    STAGING — DEMO DATA — Not for business use
+  </div>
+  {% endif %}
   {% if current_user %}
-  <header class="topbar">
-    <div class="brand">{{ settings.company_name }}</div>
-    <nav class="tabs">
-      <a href="{{ url_for('enquiry_add') }}" class="{{ 'active' if request.path == url_for('enquiry_add') else '' }}">Add Enquiry</a>
-      <a href="{{ url_for('enquiries') }}" class="{{ 'active' if request.path.startswith('/enquiries') or request.path == '/' else '' }}">Enquiries</a>
-      <a href="{{ url_for('orders_page') }}" class="{{ 'active' if request.path.startswith('/orders') else '' }}">Orders</a>
-      <a href="{{ url_for('dashboard') }}" class="{{ 'active' if request.path.startswith('/dashboard') else '' }}">Dashboard</a>
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-brand">
+      <span class="brand-icon"></span>
+      <span class="brand-text">{{ settings.company_name }}</span>
+    </div>
+    <nav class="sidebar-nav">
+      <a href="{{ url_for('dashboard') }}" class="{{ 'active' if request.path == '/dashboard' }}">Dashboard</a>
+      <a href="{{ url_for('enquiry_add') }}" class="nav-add {{ 'active' if request.path == url_for('enquiry_add') }}">+ Add Enquiry</a>
+      <a href="{{ url_for('enquiries') }}" class="{{ 'active' if request.path.startswith('/enquiries') }}">Enquiries</a>
+      <a href="{{ url_for('orders_page') }}" class="{{ 'active' if request.path.startswith('/orders') }}">Orders</a>
+      <a href="{{ url_for('followups_page') }}" class="{{ 'active' if request.path.startswith('/followups') }}">Follow-ups</a>
+      <a href="{{ url_for('sales_page') }}" class="{{ 'active' if request.path == '/sales' }}">Sales & Growth</a>
+      <a href="{{ url_for('weekly_review') }}" class="{{ 'active' if request.path == '/sales/weekly-review' }}">Weekly Review</a>
+      <a href="{{ url_for('feedback_list') }}" class="{{ 'active' if request.path.startswith('/feedback') }}">Feedback</a>
+      <a href="{{ url_for('inventory_hub') }}" class="{{ 'active' if request.path.startswith('/inventory') }}">Inventory</a>
       {% if current_user.is_admin %}
-      <a href="{{ url_for('settings_page') }}" class="{{ 'active' if request.path.startswith('/settings') else '' }}">Settings</a>
+      <div class="nav-section">Admin</div>
+      <a href="{{ url_for('finance_hub') }}" class="{{ 'active' if request.path.startswith('/finance') }}">Finance</a>
+      <a href="{{ url_for('masters_customers') }}" class="{{ 'active' if request.path.startswith('/masters/customers') }}">Customers</a>
+      <a href="{{ url_for('masters_products') }}" class="{{ 'active' if request.path == url_for('masters_products') }}">Products</a>
+      <a href="{{ url_for('masters_salespeople') }}" class="{{ 'active' if request.path == url_for('masters_salespeople') }}">Salespeople</a>
+      <a href="{{ url_for('reconcile_products') }}" class="{{ 'active' if request.path.startswith('/reconcile') }}">Reconcile</a>
+      <a href="{{ url_for('settings_page') }}" class="{{ 'active' if request.path == url_for('settings_page') }}">Settings</a>
       {% endif %}
     </nav>
+    <div class="sidebar-footer">
+      <span class="sidebar-user">{{ current_user.name }}{% if current_user.is_admin %} (admin){% endif %}</span>
+      <a href="{{ url_for('account_password') }}" class="logout-link">Account</a>
+      <form method="POST" action="{{ url_for('logout') }}" style="display:inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="logout-link btn-plain">Log out</button>
+      </form>
+    </div>
+  </aside>
+  <div class="sidebar-overlay" id="sidebar-overlay" onclick="closeSidebar()"></div>
+  <header class="topbar">
+    <button class="hamburger" id="hamburger" onclick="toggleSidebar()" aria-label="Menu">
+      <span></span><span></span><span></span>
+    </button>
+    <div class="brand mobile-brand">{{ settings.company_name }}</div>
     <div class="user-info">
       <span>{{ current_user.name }}{% if current_user.is_admin %} (admin){% endif %}</span>
       <a href="{{ url_for('account_password') }}" class="logout-link">Account</a>
-      <a href="{{ url_for('logout') }}" class="logout-link">Log out</a>
+      <form method="POST" action="{{ url_for('logout') }}" style="display:inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="logout-link btn-plain">Log out</button>
+      </form>
     </div>
   </header>
   {% endif %}
 
-  <main class="container">
+  <main class="container {% if current_user %}has-sidebar{% endif %}">
     {% with messages = get_flashed_messages(with_categories=true) %}
       {% if messages %}
         <div class="flash-wrap">
@@ -43,5 +80,51 @@
 
     {% block content %}{% endblock %}
   </main>
+
+  {% if current_user %}
+  <button class="fab-feedback" onclick="document.getElementById('feedback-modal').style.display='flex'" title="Give Feedback">?</button>
+  <div class="feedback-modal" id="feedback-modal" style="display:none" onclick="if(event.target===this)this.style.display='none'">
+    <div class="feedback-modal-inner">
+      <h3>Give Feedback</h3>
+      <form method="POST" action="{{ url_for('feedback_submit') }}" enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="page_url" value="">
+        <label>Type
+          <select name="feedback_type" required>
+            <option value="">-- select --</option>
+            <option value="not_working">Not working</option>
+            <option value="confusing">Confusing</option>
+            <option value="info_needed">Info needed</option>
+            <option value="feature_suggestion">Feature suggestion</option>
+          </select>
+        </label>
+        <label>Description *
+          <textarea name="description" rows="3" required placeholder="What happened? What did you expect?"></textarea>
+        </label>
+        <label>Attachments (PNG/JPEG/WebP, max 5 MB each, up to 3)
+          <input type="file" name="attachments" accept="image/png,image/jpeg,image/webp" multiple>
+        </label>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button type="submit" class="btn btn-primary">Submit</button>
+          <button type="button" class="btn" onclick="document.getElementById('feedback-modal').style.display='none'">Cancel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+
+  <script>
+  function toggleSidebar(){
+    document.getElementById('sidebar').classList.toggle('open');
+    document.getElementById('sidebar-overlay').classList.toggle('open');
+  }
+  function closeSidebar(){
+    document.getElementById('sidebar').classList.remove('open');
+    document.getElementById('sidebar-overlay').classList.remove('open');
+  }
+  // Set page_url for feedback
+  var pu=document.querySelector('input[name="page_url"]');
+  if(pu) pu.value=location.pathname;
+  </script>
 </body>
 </html>

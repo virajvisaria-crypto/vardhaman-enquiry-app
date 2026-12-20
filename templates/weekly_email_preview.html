@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Weekly Email Preview</h1>
+  <a href="{{ url_for('weekly_review') }}" class="btn">← Weekly Review</a>
+</div>
+
+<div class="panel" style="margin-bottom:1.5rem">
+  <h2 style="margin-top:0">Email for week of {{ monday.strftime('%d %b %Y') }}</h2>
+  <pre style="background:var(--bg-secondary);padding:1rem;border-radius:6px;white-space:pre-wrap;font-size:0.85em;line-height:1.6">{{ body }}</pre>
+</div>
+
+{% if is_admin %}
+<div class="panel">
+  <h2 style="margin-top:0">Send Test Email</h2>
+  <p class="text-muted" style="font-size:0.85em">Requires SMTP configuration in Railway environment variables. Email sending is currently <strong>disabled by default</strong>.</p>
+  <form method="POST" action="{{ url_for('weekly_email_send_test') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn">Send Test Email</button>
+  </form>
+  <p style="margin-top:12px"><a href="{{ url_for('settings_page') }}">Configure email recipients in Settings →</a></p>
+</div>
+{% endif %}
+{% endblock %}

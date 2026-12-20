@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Inventory</h1>
+  <div style="display:flex;gap:8px">
+    <a href="{{ url_for('inventory_stock_add') }}" class="btn btn-primary">New Stock Count</a>
+    <a href="{{ url_for('inventory_materials') }}" class="btn">Materials</a>
+    <a href="{{ url_for('inventory_template_download') }}" class="btn">Download Template</a>
+  </div>
+</div>
+
+{% if needs_config > 0 %}
+<div class="alert alert-warn" style="margin-bottom:1rem">
+  <strong>{{ needs_config }} material{{ 's' if needs_config != 1 else '' }} need{{ '' if needs_config != 1 else 's' }} weight or rate configuration.</strong>
+  <a href="{{ url_for('inventory_materials') }}">Configure now</a>
+</div>
+{% endif %}
+
+<div class="stats-grid stats-4" style="margin-bottom:1.5rem">
+  <div class="stat-card">
+    <div class="stat-label">Active Materials</div>
+    <div class="stat-value">{{ active_materials }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Packed Stock</div>
+    <div class="stat-value" style="font-size:1rem">{{ "%.2f"|format(packed_kg) }} kg</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Open + Mixed + Loose</div>
+    <div class="stat-value" style="font-size:1rem">{{ "%.2f"|format(open_kg + mixed_kg + loose_kg) }} kg</div>
+  </div>
+  <div class="stat-card {% if valuation_incomplete %}stat-warn{% endif %}">
+    <div class="stat-label">Known Valuation</div>
+    {% if latest %}
+    <div class="stat-value" style="font-size:1rem">₹{{ known_valuation | fmt_inr }}</div>
+    {% if valuation_incomplete %}
+    <div class="text-muted" style="font-size:0.8em">Incomplete — pkg weights / rates missing</div>
+    {% endif %}
+    {% else %}
+    <div class="stat-value text-muted" style="font-size:0.9rem">No data</div>
+    {% endif %}
+  </div>
+</div>
+
+{% if latest %}
+<div class="panel" style="margin-bottom:1.5rem">
+  <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:0.75rem">
+    <h2 style="margin:0">Latest Approved Count</h2>
+    <span class="text-muted" style="font-size:0.85em">{{ latest.count_date }} · {{ item_count }} material{{ 's' if item_count != 1 else '' }}</span>
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <a href="{{ url_for('inventory_stock_detail', cid=latest.id) }}" class="btn btn-primary">View Details</a>
+    <a href="{{ url_for('inventory_stock_download', cid=latest.id) }}" class="btn">Download XLSX</a>
+  </div>
+</div>
+{% else %}
+<div class="panel" style="margin-bottom:1.5rem">
+  <p class="text-muted">No approved stock counts yet. <a href="{{ url_for('inventory_stock_add') }}">Add the first count</a> or <a href="{{ url_for('inventory_stock_add') }}">import a spreadsheet</a>.</p>
+</div>
+{% endif %}
+
+<div class="panel">
+  <h2 style="margin-top:0">Stock Count History</h2>
+  {% if recent_counts %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Date</th><th>Status</th><th>Notes</th><th>Submitted By</th></tr></thead>
+      <tbody>
+      {% for c in recent_counts %}
+      <tr>
+        <td><a href="{{ url_for('inventory_stock_detail', cid=c.id) }}" class="link-quiet">{{ c.count_date }}</a></td>
+        <td>
+          {% if c.status == 'approved' %}<span class="badge badge-success">Approved</span>
+          {% else %}<span class="badge badge-muted">Draft</span>{% endif %}
+        </td>
+        <td class="text-muted">{{ c.notes or '—' }}</td>
+        <td>{{ c.submitted_name or '—' }}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p style="margin-top:8px"><a href="{{ url_for('inventory_stock_list') }}">View all counts →</a></p>
+  {% else %}
+  <p class="empty-state">No stock counts recorded yet.</p>
+  {% endif %}
+</div>
+{% endblock %}

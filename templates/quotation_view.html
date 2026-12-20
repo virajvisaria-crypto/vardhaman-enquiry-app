@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h2>Quotation v{{ quotation.version }} — <a href="{{ url_for('enquiry_detail', eid=enquiry.id) }}">#{{ enquiry.id }} {{ enquiry.customer_name }}</a></h2>
+  <div>
+    <span class="status-badge status-{{ quotation.status }}">{{ quotation.status | title }}</span>
+    {% if quotation.created_by_name %}<small class="muted">By {{ quotation.created_by_name }}</small>{% endif %}
+    {% if quotation.created_at %}<small class="muted"> on {{ quotation.created_at[:10] | fdate }}</small>{% endif %}
+  </div>
+</div>
+
+<div class="card" style="margin-bottom:1rem">
+  <div style="display:flex;gap:1rem;flex-wrap:wrap;margin-bottom:1rem">
+    <div>Total: <strong>Rs. {{ total | inr }}</strong></div>
+    <div>Advance ({{ (quotation.advance_pct or 0)|round(0)|int }}%): Rs. {{ advance_amt | inr }}</div>
+    <div>Balance: Rs. {{ balance_amt | inr }}</div>
+    {% if quotation.sent_date %}<div class="muted">Sent: {{ quotation.sent_date | fdate }}</div>{% endif %}
+  </div>
+
+  <pre id="quote-text" style="white-space:pre-wrap;background:#f8f9fa;padding:1rem;border-radius:6px;font-size:0.9em">{{ quote_text }}</pre>
+
+  <div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:1rem">
+    <button onclick="copyQuote()" class="btn">Copy</button>
+    <a href="{{ whatsapp_url }}" target="_blank" rel="noopener" class="btn btn-whatsapp">WhatsApp</a>
+    <a href="{{ url_for('enquiry_quote_email', eid=enquiry.id) }}" class="btn btn-secondary"
+       onclick="return confirm('Send this quote by email?')">Email</a>
+  </div>
+</div>
+
+{% if quotation.status in ('draft', 'superseded') %}
+<div class="card" style="margin-bottom:1rem">
+  <h3 style="margin:0 0 0.75rem">Mark as Sent</h3>
+  <form method="POST" action="{{ url_for('enquiry_quotation_mark_sent', eid=enquiry.id, qid=quotation.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap">
+      <label>Sent date:
+        <input type="date" name="sent_date" value="{{ quotation.sent_date or '' }}" style="margin-left:0.5rem">
+      </label>
+      <button type="submit" class="btn">Mark Sent</button>
+    </div>
+  </form>
+</div>
+{% endif %}
+
+{% if quotation.status == 'sent' %}
+<div class="card" style="margin-bottom:1rem">
+  <h3 style="margin:0 0 0.75rem">Confirm Order from this Quotation</h3>
+  <a href="{{ url_for('enquiry_detail', eid=enquiry.id) }}#confirm" class="btn">Go to Confirm Order</a>
+</div>
+{% endif %}
+
+<div style="margin-top:1rem">
+  <a href="{{ url_for('enquiry_detail', eid=enquiry.id) }}" class="btn btn-secondary">&larr; Back to Enquiry</a>
+</div>
+
+<style>
+.status-badge { padding: 2px 8px; border-radius: 999px; font-size: 0.8em; font-weight: 600; }
+.status-draft { background: #e2e3e5; color: #383d41; }
+.status-sent { background: #d1ecf1; color: #0c5460; }
+.status-superseded { background: #f8d7da; color: #842029; }
+.status-confirmed { background: #d1e7dd; color: #0a3622; }
+.btn-whatsapp { background: #25D366; color: #fff; }
+</style>
+
+<script>
+function copyQuote() {
+  const text = document.getElementById('quote-text').innerText;
+  navigator.clipboard.writeText(text).then(() => {
+    alert('Quote copied to clipboard!');
+  }).catch(() => {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    alert('Quote copied!');
+  });
+}
+</script>
+{% endblock %}

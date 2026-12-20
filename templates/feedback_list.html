@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Feedback</h1>
+</div>
+<p class="muted small">Use the floating feedback button on any page to submit new feedback. Admins can see all feedback; partners see only their own.</p>
+
+{% if items %}
+<div class="table-wrap">
+  <table class="data-table">
+    <thead>
+      <tr><th>Type</th><th>Description</th><th>By</th><th>Status</th><th>Date</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for fb in items %}
+      <tr>
+        <td><span class="fb-type fb-type-{{ fb.feedback_type }}">{{ fb.feedback_type|replace('_',' ') }}</span></td>
+        <td style="max-width:300px">{{ fb.description[:80] }}{% if fb.description|length > 80 %}...{% endif %}</td>
+        <td>{{ fb.user_name }}</td>
+        <td><span class="fb-status fb-status-{{ fb.status }}">{{ fb.status|replace('_',' ') }}</span></td>
+        <td class="cell-date">{{ fb.created_at[:10]|fdate if fb.created_at else '-' }}</td>
+        <td><a href="{{ url_for('feedback_detail', fid=fb.id) }}" class="link-quiet">View</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p class="empty-state">No feedback submitted yet.</p>
+{% endif %}
+
+<style>
+.fb-type { font-size:0.82rem; font-weight:600; padding:2px 8px; border-radius:999px; }
+.fb-type-not_working { background:var(--danger-tint); color:var(--danger); }
+.fb-type-confusing { background:#fff3cd; color:#856404; }
+.fb-type-info_needed { background:#d1ecf1; color:#0c5460; }
+.fb-type-feature_suggestion { background:var(--accent-tint); color:var(--accent); }
+.fb-status { font-size:0.82rem; font-weight:600; padding:2px 8px; border-radius:999px; }
+.fb-status-new { background:#e8f4fd; color:#0a6ebd; }
+.fb-status-under_review { background:#fff3cd; color:#856404; }
+.fb-status-planned { background:var(--accent-tint); color:var(--accent); }
+.fb-status-resolved { background:var(--ok-tint); color:var(--ok); }
+.fb-status-not_required { background:#f1f3f5; color:var(--muted); }
+</style>
+{% endblock %}

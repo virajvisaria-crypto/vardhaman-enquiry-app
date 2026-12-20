@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>Customer Reconciliation</h1>
+  <a href="{{ url_for('finance_hub') }}" class="btn">Finance</a>
+</div>
+
+<p class="text-muted" style="margin-bottom:1rem">
+  These Tally names could not be matched exactly to a customer in the system.
+  Approve each suggestion to link it, or reject it and the name remains unmatched.
+</p>
+
+{% if suggestions %}
+<div class="table-wrap">
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>Tally Name</th>
+        <th>Suggested Match</th>
+        <th>Score</th>
+        <th>Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for s in suggestions %}
+      <tr>
+        <td>{{ s.tally_name_raw }}</td>
+        <td>{{ s.suggested_name or '—' }}</td>
+        <td>{{ "%.0f%%"|format(s.similarity_score * 100) if s.similarity_score else '—' }}</td>
+        <td>
+          <form method="post" action="{{ url_for('finance_reconcile_customer_approve', sid=s.id) }}" style="display:inline">
+            <input type="hidden" name="csrf_token" value="{{ session.csrf_token }}">
+            <select name="customer_id" style="font-size:0.85em;margin-right:4px">
+              <option value="{{ s.suggested_customer_id or '' }}">{{ s.suggested_name or '(none)' }}</option>
+              {% for c in all_customers %}
+              {% if c.id != s.suggested_customer_id %}
+              <option value="{{ c.id }}">{{ c.company_name }}</option>
+              {% endif %}
+              {% endfor %}
+            </select>
+            <button type="submit" class="btn btn-primary btn-sm">Approve</button>
+          </form>
+          <form method="post" action="{{ url_for('finance_reconcile_customer_reject', sid=s.id) }}" style="display:inline;margin-left:4px">
+            <input type="hidden" name="csrf_token" value="{{ session.csrf_token }}">
+            <button type="submit" class="btn btn-danger btn-sm">Reject</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="panel">
+  <p class="text-muted">No pending customer matches. All Tally names are either matched or unresolvable.</p>
+</div>
+{% endif %}
+{% endblock %}
