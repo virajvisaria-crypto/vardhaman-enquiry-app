@@ -183,6 +183,31 @@
   var pu=document.querySelector('input[name="page_url"]');
   if(pu) pu.value=location.pathname;
 
+  // ── Contextual help tooltips ──────────────────────────────────────────────
+  (function(){
+    var p=null;
+    function show(el){
+      if(!p){p=document.createElement('div');p.className='tip-popup';document.body.appendChild(p);}
+      p.textContent=el.dataset.tip;
+      p.style.cssText='display:block;position:fixed;z-index:10001';
+      var r=el.getBoundingClientRect(),w=p.offsetWidth,h=p.offsetHeight;
+      var t=r.bottom+6,l=r.left+r.width/2-w/2;
+      if(l<8)l=8; if(l+w>window.innerWidth-8)l=window.innerWidth-w-8;
+      if(t+h>window.innerHeight-8)t=r.top-h-6;
+      p.style.top=t+'px'; p.style.left=l+'px';
+    }
+    function hide(){if(p)p.style.display='none';}
+    document.addEventListener('mouseover',function(e){var t=e.target.closest('.tip');if(t)show(t);else hide();});
+    document.addEventListener('focusin',function(e){var t=e.target.closest('.tip');if(t)show(t);});
+    document.addEventListener('focusout',function(e){if(!e.target.closest('.tip'))hide();});
+    document.addEventListener('click',function(e){
+      var t=e.target.closest('.tip');
+      if(t){if(p&&p.style.display==='block'&&p.textContent===t.dataset.tip)hide();else show(t);e.stopPropagation();return;}
+      hide();
+    });
+    document.addEventListener('keydown',function(e){if(e.key==='Escape')hide();});
+  })();
+
   {% if current_user %}
   // ── Help ──────────────────────────────────────────────────────────────────
   function helpOpen(){

@@ -99,12 +99,12 @@ function inviteSkip(){
 <p class="muted small" style="margin-top:16px">Confirmed order value is based on confirmed quantities, not dispatched or invoiced amounts. Actual turnover and receivables will be available after Tally data is imported in a future phase.</p>
 <div class="stats-grid" style="margin-top:8px">
   <div class="stat-card">
-    <div class="stat-label">Confirmed Order Value</div>
+    <div class="stat-label">Confirmed Order Value <span class="tip" tabindex="0" data-tip="Rate × confirmed quantity for items marked Confirmed. Does not include dispatched or invoiced amounts; actual turnover requires Tally import.">ⓘ</span></div>
     <div class="stat-value">{{ confirmed_orders_count }}</div>
     <div class="stat-sub">Rs. {{ confirmed_order_value|inr }} confirmed value</div>
   </div>
   <div class="stat-card">
-    <div class="stat-label">Monthly Target Progress</div>
+    <div class="stat-label">Monthly Target Progress <span class="tip" tabindex="0" data-tip="Confirmed value added this calendar month, excluding historical (legacy) enquiries. Configure the target in Settings → Dashboard & Reporting.">ⓘ</span></div>
     <div class="stat-value">{{ target_pct_raw }}%</div>
     <div class="target-bar">
       <div class="target-fill" style="width:{{ target_pct }}%"></div>
@@ -150,7 +150,7 @@ function inviteSkip(){
   {% if tally_snap_date %}
   <div class="stat-card {% if tally_overdue_paise > 0 %}stat-warn{% endif %}">
     <div class="stat-value" style="font-size:1.1rem">₹{{ tally_outstanding_paise | fmt_inr }}</div>
-    <div class="stat-label">Outstanding ({{ tally_snap_date }})</div>
+    <div class="stat-label">Outstanding ({{ tally_snap_date }}) <span class="tip" tabindex="0" data-tip="Total billed but not yet received, from the last imported Bills Receivable file. Overdue means the invoice due date had already passed as of the snapshot date.">ⓘ</span></div>
     {% if tally_overdue_paise > 0 %}
     <div class="text-muted" style="font-size:0.8em">₹{{ tally_overdue_paise | fmt_inr }} overdue</div>
     {% endif %}

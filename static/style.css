@@ -419,3 +419,8 @@ h2.sec:first-of-type { margin-top: 8px; }
 .gs-done .gs-check { color: var(--ok); }
 .gs-done a { color: var(--muted); text-decoration: line-through; }
 .gs-note { font-size: 0.82rem; }
+
+/* ── Contextual help tooltips ── */
+.tip { cursor: help; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; font-size: 0.68rem; font-style: normal; background: var(--accent-tint); color: var(--accent); border-radius: 50%; margin-left: 4px; vertical-align: middle; line-height: 1; user-select: none; flex-shrink: 0; }
+.tip:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tip-popup { position: fixed; z-index: 10001; background: #1e2d3d; color: #f0f4f8; font-size: 0.78rem; line-height: 1.45; padding: 8px 12px; border-radius: 8px; max-width: 260px; box-shadow: 0 4px 20px rgba(0,0,0,.3); pointer-events: none; }

@@ -269,6 +269,21 @@ class TestDashboardOnboarding(unittest.TestCase):
         r = self.client.post("/onboarding/checklist", data={"hidden": "1"})
         self.assertEqual(r.status_code, 403)
 
+    def test_tip_icons_on_dashboard(self):
+        """Contextual help tip icons must appear on the dashboard."""
+        r = self.client.get("/dashboard")
+        self.assertIn(b'class="tip"', r.data)
+        self.assertIn(b"Confirmed Order Value", r.data)
+        self.assertIn(b"Monthly Target Progress", r.data)
+
+    def test_admin_sees_all_four_admin_checklist_items(self):
+        """is_admin fix: admin user must see all 4 admin-only checklist items."""
+        r = self.client.get("/dashboard")
+        self.assertIn(b"Set up customer master", r.data)
+        self.assertIn(b"Set up salespeople", r.data)
+        self.assertIn(b"Import and validate Tally", r.data)
+        self.assertIn(b"Enter opening raw material stock", r.data)
+
 
 class TestPartnerPermissions(unittest.TestCase):
     """Non-admin partner should see tour but not admin-only steps."""
@@ -289,9 +304,13 @@ class TestPartnerPermissions(unittest.TestCase):
 
     def test_partner_checklist_no_admin_items(self):
         r = self.client.get("/dashboard")
-        # Admin-only items (Salespeople, Tally) should not appear for partners
+        # 4 admin-only items must not appear for partners:
+        # 1. Customer master ({% if is_admin %} block 1)
+        # 2–4. Salespeople, Tally, Stock ({% if is_admin %} block 2)
+        self.assertNotIn(b"Set up customer master", r.data)
         self.assertNotIn(b"Set up salespeople", r.data)
         self.assertNotIn(b"Import and validate Tally", r.data)
+        self.assertNotIn(b"Enter opening raw material stock", r.data)
 
     def test_partner_tour_js_isadmin_false(self):
         r = self.client.get("/dashboard")
