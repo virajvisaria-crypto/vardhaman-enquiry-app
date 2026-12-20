@@ -1605,11 +1605,12 @@ _STAGING_MODE = bool(os.environ.get("STAGING"))
 
 @app.context_processor
 def inject_globals():
+    cu = get_current_user()
     return {
-        "current_user": get_current_user(),
-        "settings": get_settings() if "user_id" in session else DEFAULT_SETTINGS,
+        "current_user": cu,
+        "settings": get_settings() if cu else DEFAULT_SETTINGS,
         "csrf_token": _get_csrf_token(),
-        "is_admin": bool(session.get("is_admin", False)),
+        "is_admin": bool(cu["is_admin"]) if cu else False,
         "staging_mode": _STAGING_MODE,
     }
 
@@ -5158,7 +5159,7 @@ def dashboard():
     pending_finance_batches = 0
     tally_this_month_paise = 0
     tally_monthly = []
-    is_admin = session.get("is_admin", False)
+    is_admin = bool(user["is_admin"])
     if is_admin:
         db2 = get_db()
         snap_row = db2.execute(
