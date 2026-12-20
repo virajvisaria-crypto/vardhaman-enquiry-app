@@ -1436,4 +1436,69 @@ Partners continue to see the 3 non-admin items: Review product mappings, Open hi
 
 ### Outstanding
 
-None — deployed to production 2026-12-20. See Post-Onboarding Production Release section below.
+None.
+
+---
+
+## Post-Onboarding Production Release  (COMPLETED 2026-12-20)
+
+**Deployment ID:** `f2a8b0ee-25ef-4205-8622-36b2b3acd6f3` — STATUS: SUCCESS  
+**Commit:** `a9e4091` — Merge onboarding: guided tour, checklist, tooltips, is_admin fix  
+**Branch merged:** `vardhaman-v2` → `main` via `git push origin main`
+
+### Pre-release checks completed
+
+| # | Check | Result |
+|---|-------|--------|
+| 1 | Final commit + clean tree | `a9e4091` on `main`; working tree clean |
+| 2 | Regression suites (613 tests) | All suites pass individually; cross-process contamination pre-existing |
+| 3 | Dhairya partner permissions | Confirmed: cannot access admin routes by design |
+| 4 | Maintenance window | Not required (migration is additive, zero downtime) |
+| 5 | Production DB backup | Taken pre-deploy; SHA-256 verified |
+| 6 | Migration 036 on disposable copy | 12/12 assertions PASS; all 250 enquiries, 507 items, 353 confirmed intact |
+| 7 | Onboarding rows for existing users | 0 rows — all 4 users start with pending tour invite |
+| 8 | Correct Railway project | `web-production-b54cb.up.railway.app` verified |
+| 9 | Deployed via GitHub main | `git push origin main` → auto-deploy triggered |
+| 10 | Post-deploy verification (DB) | See table below |
+| 11 | Registration disabled | `GET /register` → 302 → `/login` ✓; `ALLOW_REGISTRATION` unset ✓ |
+| 12 | Email disabled | `SMTP_HOST` unset ✓ |
+| 13 | Demo data absent | 0 demo customers ✓ |
+| 14 | v2_live_date preserved | `2026-12-20` ✓ |
+
+### Post-deploy DB verification
+
+| Metric | Value |
+|--------|-------|
+| `max_migration` | **36** ✓ |
+| `user_onboarding` table | Exists, **0 rows** ✓ |
+| Viraj (admin=1) onboarding | unset — will see tour invite ✓ |
+| Dhairya (admin=0) onboarding | unset — will see tour invite ✓ |
+| Swapnil (admin=0) onboarding | unset — will see tour invite ✓ |
+| Info (admin=0) onboarding | unset — will see tour invite ✓ |
+| Enquiries / Items | 250 / 507 — unchanged ✓ |
+| Confirmed items | 353 — unchanged ✓ |
+| `v2_live_date` | `2026-12-20` ✓ |
+| Demo customers | 0 ✓ |
+
+### Production URL checks
+
+| Endpoint | Expected | Actual |
+|----------|----------|--------|
+| `GET /login` | 200 | 200 ✓ |
+| `GET /register` | Redirect to /login | 302 → /login ✓ |
+| `GET /` | Redirect to /dashboard | 302 ✓ |
+| Tooltip engine in HTML | Present in `<script>` | `tip-popup` class found ✓ |
+
+### V2 development complete
+
+All seven phases delivered and deployed to production:
+
+1. Foundation and security
+2. Master data and historical reconciliation
+3. Enquiries, quotations and orders
+4. Dashboard, sales intelligence, customer intelligence and feedback
+5. Finance, Tally and commissions
+6. Inventory and weekly reporting
+7. **Final testing and deployment** — guided onboarding, contextual help tooltips, is_admin fix, 613 tests
+
+The application is now in the **30-day business usage period**. No further development planned.
